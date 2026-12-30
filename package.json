@@ -33,7 +33,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "jest",
-    "check:contract": "node scripts/check-contract.mjs"
+    "check:contract": "node scripts/check-contract.mjs",
+    "android:prepare": "node scripts/prepare-android.mjs"
   },
   "private": true
 }
