@@ -376,6 +376,70 @@ describe('PairingSession — start()', () => {
     const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
     expect(healthCalls).toHaveLength(2);
   });
+
+  it('stop() durante o save + start() imediato: o loop novo pareia e o store mantém as credenciais', async () => {
+    // B1-R4 (rodada 4): com store vazio, o rollback do loop obsoleto
+    // (previous null → clearCredentials) corria DEPOIS do save do loop novo
+    // e apagava um pareamento válido — UI em `paired`, store vazio, perda
+    // silenciosa no próximo restart. Rollback agora só dispara com
+    // `this.stopped`; o loop obsoleto não toca o store do novo dono.
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const base = memoryStore();
+    const states: PairingState['kind'][] = [];
+    // Save controlável: o primeiro setItemAsync (loop antigo) segura até o
+    // teste disparar stop()+start() e o novo parear — simula Keystore lenta
+    // + gateway LAN rápido (StrictMode / foreground-background).
+    let signalStarted: () => void = () => undefined;
+    let releaseFirstSave: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    let firstSave = false;
+    const store: SecureStoreLike = {
+      getItemAsync: (key) => base.getItemAsync(key),
+      setItemAsync: async (key, value) => {
+        if (!firstSave) {
+          firstSave = true;
+          signalStarted();
+          await released;
+        }
+        await base.setItemAsync(key, value);
+      },
+      deleteItemAsync: (key) => base.deleteItemAsync(key),
+    };
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+      onState: (state) => states.push(state.kind),
+    });
+    const first = session.start();
+    await started; // loop antigo está dentro do save
+    session.stop();
+    const second = session.start();
+    // Espera o loop novo completar handshake+save+paired ANTES de soltar o
+    // save antigo: é essa ordem que expunha o rollback apagando o store.
+    await waitUntil(() => session.currentState.kind === 'paired');
+    releaseFirstSave();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    // O loop obsoleto não reporta handshake; o novo pareia.
+    expect(firstResult.ok).toBe(false);
+    expect(secondResult.ok).toBe(true);
+    expect(session.currentState.kind).toBe('paired');
+    expect(states).toEqual(['pairing', 'stopped', 'pairing', 'paired']);
+    // O store mantém as credenciais do loop novo — nada as apagou.
+    expect(await loadCredentials(base)).toEqual({
+      baseUrl: `http://127.0.0.1:${mock.port}/api/v1`,
+      token: TOKEN,
+    });
+    // Um hit por loop no servidor — nenhum loop extra martelando /health.
+    const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
+    expect(healthCalls).toHaveLength(2);
+  });
 });
 
 describe('restorePairing / forgetPairing', () => {

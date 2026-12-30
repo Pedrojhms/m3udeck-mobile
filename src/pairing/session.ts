@@ -200,7 +200,10 @@ export class PairingSession {
           // stop() pode chegar durante o save (no aparelho o Keystore é
           // assíncrono): reverter para honrar "stop() trava em stopped" —
           // credencial de sessão cancelada não fica órfã, e a anterior volta.
-          if (this.stopped || isStale()) {
+          // Só quando `this.stopped`: um loop obsoleto (stop()+start()) não
+          // toca o store — o loop novo é o dono e já pode ter gravado e
+          // emitido `paired`; rollback aqui apagaria o pareamento novo.
+          if (this.stopped) {
             if (previous) {
               await saveCredentials(previous, store).catch(() => undefined);
             } else {
