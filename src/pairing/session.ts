@@ -70,7 +70,14 @@ export class PairingSession {
   private attempt = 0;
   private stopped = false;
   private preStopped = false;
-  private stopWaiter: (() => void) | null = null;
+  /**
+   * Token de geração: cada start() incrementa e conferido depois de cada
+   * await. Um loop antigo volta de um await obsoleto (stop()+start()
+   * imediato, StrictMode, foreground/background) e sai sem tocar o estado —
+   * dois loops nunca rodam juntos.
+   */
+  private generation = 0;
+  private stopWaiters = new Set<() => void>();
   private readonly options: PairingSessionOptions;
   private readonly backoff: BackoffConfig;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -115,10 +122,11 @@ export class PairingSession {
       const finish = (slept: boolean) => {
         if (settled) return;
         settled = true;
-        this.stopWaiter = null;
+        this.stopWaiters.delete(wake);
         resolve(slept);
       };
-      this.stopWaiter = () => finish(false);
+      const wake = () => finish(false);
+      this.stopWaiters.add(wake);
       void Promise.resolve(this.sleep(ms)).then(() => finish(true));
     });
   }
@@ -129,7 +137,10 @@ export class PairingSession {
     // stop() antes do primeiro start() cancela a sessão: start() não roda.
     if (this.state.kind === 'idle') this.preStopped = true;
     this.stopped = true;
-    this.stopWaiter?.();
+    // Invalida o loop em voo: o próximo checkpoint de geração sai limpo.
+    this.generation += 1;
+    for (const wake of this.stopWaiters) wake();
+    this.stopWaiters.clear();
     this.setState({ kind: 'stopped' });
   }
 
@@ -151,14 +162,25 @@ export class PairingSession {
       this.setState({ kind: 'stopped' });
       return this.stoppedResult(null);
     }
+    // Geração desta execução: todo await seguinte confere `isStale()` — um
+    // loop antigo (stop()+start() imediato) sai sem tocar o estado novo.
+    const generation = ++this.generation;
+    const isStale = (): boolean => generation !== this.generation;
     this.stopped = false;
     // Restart da mesma sessão recomeça o backoff do zero.
     this.attempt = 0;
     let last: HandshakeResult | null = null;
+    let stale = false;
     for (;;) {
       if (this.stopped) break;
       this.setState({ kind: 'pairing' });
       const result = await handshake(this.options.client);
+      if (isStale()) {
+        // Loop obsoleto: nem registra o resultado — quem cancelou não
+        // reporta handshake.
+        stale = true;
+        break;
+      }
       last = result;
       if (this.stopped) break;
       if (result.ok) {
@@ -166,16 +188,31 @@ export class PairingSession {
         // Persiste ANTES de emitir `paired`: se o save falhar, a UI não
         // pode ter já mostrado "pareado".
         if (persist !== false && credentials && !this.stopped) {
+          // Snapshot do que já estava no store: o rollback devolve o valor
+          // anterior em vez de apagar um pareamento válido (caminho do
+          // restorePairing, onde a credencial veio do próprio store).
+          const previous = await loadCredentials(store).catch(() => null);
+          if (isStale()) {
+            stale = true;
+            break;
+          }
           await saveCredentials(credentials, store);
           // stop() pode chegar durante o save (no aparelho o Keystore é
-          // assíncrono): reverte a gravação para honrar "stop() trava em
-          // stopped" — credencial de sessão cancelada não fica órfã.
-          if (this.stopped) {
-            await clearCredentials(store).catch(() => undefined);
+          // assíncrono): reverter para honrar "stop() trava em stopped" —
+          // credencial de sessão cancelada não fica órfã, e a anterior volta.
+          if (this.stopped || isStale()) {
+            if (previous) {
+              await saveCredentials(previous, store).catch(() => undefined);
+            } else {
+              await clearCredentials(store).catch(() => undefined);
+            }
           }
         }
         // Re-checa após o await: stop() durante o save não termina em paired.
-        if (this.stopped) break;
+        if (this.stopped || isStale()) {
+          stale = isStale();
+          break;
+        }
         this.setState({ kind: 'paired', info: result.info });
         return result;
       }
@@ -187,11 +224,17 @@ export class PairingSession {
       const delayMs = this.nextDelayMs();
       this.setState({ kind: 'retrying', attempt: this.attempt, delayMs, reason: result.reason });
       const slept = await this.sleepOrStop(delayMs);
+      if (isStale()) {
+        stale = true;
+        break;
+      }
       if (!slept || this.stopped) break;
     }
-    // stop() já emitiu `stopped` — não emite duas vezes.
-    if (this.state.kind !== 'stopped') this.setState({ kind: 'stopped' });
-    return this.stoppedResult(last);
+    // Loop obsoleto (nova geração assumiu): não emite `stopped` — o estado
+    // pertence ao loop novo — e não reporta handshake (quem cancelou sai
+    // com o resultado de parada). Stop normal já emitiu; não emite duas vezes.
+    if (!stale && this.state.kind !== 'stopped') this.setState({ kind: 'stopped' });
+    return stale ? this.stoppedResult(null) : this.stoppedResult(last);
   }
 }
 

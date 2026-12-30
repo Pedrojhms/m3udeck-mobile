@@ -50,6 +50,7 @@ function parseArgs(argv) {
         break;
       case '--token':
         args.token = argv[++i];
+        args.tokenFromShell = true;
         break;
       case '--token-file':
         args.tokenFile = argv[++i];
@@ -75,6 +76,11 @@ function parseArgs(argv) {
   }
   if (args.tokenFile) {
     args.token = readFileSync(args.tokenFile, 'utf8').trim();
+  }
+  if (args.tokenFromShell) {
+    // Nitpick da rodada 3: token no argv do shell fica no histórico e na
+    // listagem de processos — preferir --token-file.
+    console.error('[pair:smoke] aviso: --token no shell fica no histórico/processos; prefira --token-file');
   }
   if (!args.restore && !args.token) {
     throw new Error('--token <64 hex> — ou --token-file');

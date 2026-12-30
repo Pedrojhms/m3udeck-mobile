@@ -9,6 +9,7 @@ import {
   SECURE_KEY_TOKEN,
   connectPairing,
   forgetPairing,
+  loadCredentials,
   restorePairing,
   type PairingSession,
   type PairingState,
@@ -342,6 +343,39 @@ describe('PairingSession — start()', () => {
     // Save revertido: credencial de sessão cancelada não fica órfã no store.
     expect(base.dump()).toEqual({});
   });
+
+  it('stop() durante o handshake + start() imediato: o loop antigo sai obsoleto e só o novo roda', async () => {
+    // /health atrasa 250ms: o loop antigo volta do await obsoleto depois do
+    // stop()+start() e sai sem tocar o estado — dois loops nunca rodam
+    // juntos (probe da rodada 3: retrying#1+retrying#2 em 700ms).
+    mock = await startMockGateway({
+      'GET /health': { delayMs: 250, body: { status: 'ok' } },
+      'GET /info': OK_INFO,
+    });
+    const states: PairingState['kind'][] = [];
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      onState: (state) => states.push(state.kind),
+    });
+    const first = session.start();
+    await waitUntil(() => session.currentState.kind === 'pairing');
+    session.stop();
+    const second = session.start();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    // O loop cancelado não reporta handshake; o novo pareia.
+    expect(firstResult.ok).toBe(false);
+    expect(secondResult.ok).toBe(true);
+    expect(session.currentState.kind).toBe('paired');
+    // O loop antigo não emite nada após o stop: pairing(antigo) → stopped
+    // → pairing(novo) → paired. Sem pairing duplicado nem retrying fantasma.
+    expect(states).toEqual(['pairing', 'stopped', 'pairing', 'paired']);
+    // Um hit por loop no servidor — nenhum loop extra martelando /health.
+    const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
+    expect(healthCalls).toHaveLength(2);
+  });
 });
 
 describe('restorePairing / forgetPairing', () => {
@@ -364,6 +398,40 @@ describe('restorePairing / forgetPairing', () => {
     expect(session).not.toBeNull();
     const result = await session?.start();
     expect(result?.ok).toBe(true);
+  });
+
+  it('stop() durante o save pós-restart não apaga a credencial válida já salva', async () => {
+    // B1-R3 (rodada 3): o rollback antigo chamava clearCredentials e apagava
+    // a credencial que veio do próprio store — o usuário redigitava o token
+    // de 64 hex no próximo restart. Com snapshot/restore, o valor anterior
+    // volta ao store.
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const baseUrl = `http://127.0.0.1:${mock.port}/api/v1`;
+    const base = memoryStore({ [SECURE_KEY_BASE_URL]: baseUrl, [SECURE_KEY_TOKEN]: TOKEN });
+    const states: PairingState['kind'][] = [];
+    // Save controlável: stop() chega no meio do setItemAsync (no aparelho o
+    // Keystore é assíncrono — desmontar tela / app em background).
+    const holder: { session: PairingSession | null } = { session: null };
+    const store: SecureStoreLike = {
+      getItemAsync: (key) => base.getItemAsync(key),
+      setItemAsync: async (key, value) => {
+        await base.setItemAsync(key, value);
+        holder.session?.stop();
+      },
+      deleteItemAsync: (key) => base.deleteItemAsync(key),
+    };
+    const session = await restorePairing({
+      store,
+      fetchImpl: nodeFetchAdapter(),
+      onState: (state) => states.push(state.kind),
+    });
+    expect(session).not.toBeNull();
+    holder.session = session;
+    await session?.start();
+    expect(session?.currentState.kind).toBe('stopped');
+    expect(states).toEqual(['pairing', 'stopped']);
+    // A credencial pré-existente sobrevive ao rollback (antes era apagada).
+    expect(await loadCredentials(base)).toEqual({ baseUrl, token: TOKEN });
   });
 
   it('sem credenciais salvas → null', async () => {
