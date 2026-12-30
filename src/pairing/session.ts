@@ -78,6 +78,12 @@ export class PairingSession {
    */
   private generation = 0;
   private stopWaiters = new Set<() => void>();
+  /**
+   * Rollback em voo (stop() durante o save): o loop novo o aguarda antes do
+   * próprio snapshot/save, para que um rollback atrasado não apague o
+   * pareamento novo (B1-R5 — start() durante o rollback).
+   */
+  private pendingRollback: Promise<void> | null = null;
   private readonly options: PairingSessionOptions;
   private readonly backoff: BackoffConfig;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -188,6 +194,17 @@ export class PairingSession {
         // Persiste ANTES de emitir `paired`: se o save falhar, a UI não
         // pode ter já mostrado "pareado".
         if (persist !== false && credentials && !this.stopped) {
+          // Aguarda um rollback pendente de loop anterior antes de tocar o
+          // store: senão o rollback atrasado (Keystore lenta) sobrescreve o
+          // pareamento novo depois de `paired` (B1-R5).
+          const pending = this.pendingRollback;
+          if (pending) {
+            await pending;
+            if (isStale()) {
+              stale = true;
+              break;
+            }
+          }
           // Snapshot do que já estava no store: o rollback devolve o valor
           // anterior em vez de apagar um pareamento válido (caminho do
           // restorePairing, onde a credencial veio do próprio store).
@@ -204,11 +221,14 @@ export class PairingSession {
           // toca o store — o loop novo é o dono e já pode ter gravado e
           // emitido `paired`; rollback aqui apagaria o pareamento novo.
           if (this.stopped) {
-            if (previous) {
-              await saveCredentials(previous, store).catch(() => undefined);
-            } else {
-              await clearCredentials(store).catch(() => undefined);
-            }
+            const rollback = previous
+              ? saveCredentials(previous, store).catch(() => undefined)
+              : clearCredentials(store).catch(() => undefined);
+            // Serializa o rollback: o loop novo o aguarda antes do próprio
+            // snapshot/save — um rollback atrasado não apaga o store do novo
+            // dono (B1-R5).
+            this.pendingRollback = rollback;
+            await rollback;
           }
         }
         // Re-checa após o await: stop() durante o save não termina em paired.
