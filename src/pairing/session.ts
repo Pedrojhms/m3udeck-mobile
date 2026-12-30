@@ -69,6 +69,7 @@ export class PairingSession {
   private state: PairingState = { kind: 'idle' };
   private attempt = 0;
   private stopped = false;
+  private preStopped = false;
   private stopWaiter: (() => void) | null = null;
   private readonly options: PairingSessionOptions;
   private readonly backoff: BackoffConfig;
@@ -125,9 +126,19 @@ export class PairingSession {
   /** Interrompe a sessão: cancela retry pendente e trava em `stopped`. */
   stop(): void {
     if (this.state.kind === 'stopped') return;
+    // stop() antes do primeiro start() cancela a sessão: start() não roda.
+    if (this.state.kind === 'idle') this.preStopped = true;
     this.stopped = true;
     this.stopWaiter?.();
     this.setState({ kind: 'stopped' });
+  }
+
+  private stoppedResult(last: HandshakeResult | null): HandshakeResult {
+    return last ?? {
+      ok: false,
+      reason: 'unreachable',
+      error: new ApiError('internal', 'sessão parada antes do primeiro handshake', 0),
+    };
   }
 
   /**
@@ -136,7 +147,13 @@ export class PairingSession {
    * resultado do handshake.
    */
   async start(): Promise<HandshakeResult> {
+    if (this.preStopped) {
+      this.setState({ kind: 'stopped' });
+      return this.stoppedResult(null);
+    }
     this.stopped = false;
+    // Restart da mesma sessão recomeça o backoff do zero.
+    this.attempt = 0;
     let last: HandshakeResult | null = null;
     for (;;) {
       if (this.stopped) break;
@@ -145,11 +162,13 @@ export class PairingSession {
       last = result;
       if (this.stopped) break;
       if (result.ok) {
-        this.setState({ kind: 'paired', info: result.info });
         const { credentials, persist, store } = this.options;
+        // Persiste ANTES de emitir `paired`: se o save falhar, a UI não
+        // pode ter já mostrado "pareado".
         if (persist !== false && credentials) {
           await saveCredentials(credentials, store);
         }
+        this.setState({ kind: 'paired', info: result.info });
         return result;
       }
       if (result.reason === 'invalid_token') {
@@ -162,12 +181,9 @@ export class PairingSession {
       const slept = await this.sleepOrStop(delayMs);
       if (!slept || this.stopped) break;
     }
-    this.setState({ kind: 'stopped' });
-    return last ?? {
-      ok: false,
-      reason: 'unreachable',
-      error: new ApiError('internal', 'sessão parada antes do primeiro handshake', 0),
-    };
+    // stop() já emitiu `stopped` — não emite duas vezes.
+    if (this.state.kind !== 'stopped') this.setState({ kind: 'stopped' });
+    return this.stoppedResult(last);
   }
 }
 

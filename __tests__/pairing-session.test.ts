@@ -4,7 +4,15 @@
  * falha terminal, stop() interrompendo o loop, persistência no
  * SecureStore e os caminhos altos connectPairing/restorePairing.
  */
-import { connectPairing, forgetPairing, restorePairing, type PairingState, type SecureStoreLike } from '../src/pairing';
+import {
+  SECURE_KEY_BASE_URL,
+  SECURE_KEY_TOKEN,
+  connectPairing,
+  forgetPairing,
+  restorePairing,
+  type PairingState,
+  type SecureStoreLike,
+} from '../src/pairing';
 import { INFO_BODY, nodeFetchAdapter, startMockGateway, type MockGateway, type MockRoute } from './support/gateway-mock';
 
 const TOKEN = 'a'.repeat(64);
@@ -71,8 +79,8 @@ describe('PairingSession — start()', () => {
     expect(result.ok).toBe(true);
     expect(states).toEqual(['pairing', 'paired']);
     expect(session.currentState).toEqual({ kind: 'paired', info: INFO_BODY });
-    expect(store.dump()[ 'm3udec…eUrl']).toBe(`http://127.0.0.1:${mock.port}/api/v1`);
-    expect(store.dump()['m3udec…oken']).toBe(TOKEN);
+    expect(store.dump()[SECURE_KEY_BASE_URL]).toBe(`http://127.0.0.1:${mock.port}/api/v1`);
+    expect(store.dump()[SECURE_KEY_TOKEN]).toBe(TOKEN);
   });
 
   it('QR como entrada: connectPairing pareia com a URI m3udeck://', async () => {
@@ -214,6 +222,94 @@ describe('PairingSession — start()', () => {
     await session.start();
     expect(store.dump()).toEqual({});
   });
+
+  it('restart da mesma sessão recomeça o backoff do zero (attempt=0)', async () => {
+    let failHealth = true;
+    const route: MockRoute = () =>
+      failHealth ? { status: 500, body: { error: { code: 'internal', message: 'down' } } } : { body: { status: 'ok' } };
+    mock = await startMockGateway({ 'GET /health': route, 'GET /info': OK_INFO });
+    const delays: number[] = [];
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      random: () => 1,
+      sleep: async (ms) => {
+        delays.push(ms);
+        failHealth = false; // depois do retry, o gateway volta
+      },
+    });
+    failHealth = true;
+    await session.start();
+    expect(delays).toEqual([1000]);
+    expect(session.attemptCount).toBe(1);
+    // Restart com mais uma queda: o retry volta a ser o primeiro (1s),
+    // não a continuação do backoff antigo (2s).
+    failHealth = true;
+    await session.start();
+    expect(delays).toEqual([1000, 1000]);
+    expect(session.attemptCount).toBe(1);
+  });
+
+  it('stop() antes de start() cancela a sessão — nenhum handshake roda', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+    });
+    session.stop();
+    const result = await session.start();
+    expect(result.ok).toBe(false);
+    expect(session.currentState.kind).toBe('stopped');
+    expect(mock.requests).toHaveLength(0);
+  });
+
+  it('stop() durante retry emite stopped uma única vez', async () => {
+    mock = await startMockGateway({ 'GET /health': { status: 500, body: {} }, 'GET /info': OK_INFO });
+    const states: PairingState['kind'][] = [];
+    const sleepControl: { release: (() => void) | null } = { release: null };
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          sleepControl.release = () => resolve();
+        }),
+      onState: (state) => states.push(state.kind),
+    });
+    const starting = session.start();
+    await waitUntil(() => session.currentState.kind === 'retrying');
+    session.stop();
+    sleepControl.release?.();
+    await starting;
+    expect(states.filter((kind) => kind === 'stopped')).toHaveLength(1);
+  });
+
+  it('falha ao persistir não emite paired (save acontece antes do estado)', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const states: PairingState['kind'][] = [];
+    const explodingStore: SecureStoreLike = {
+      getItemAsync: async () => null,
+      setItemAsync: async () => {
+        throw new Error('secure store down');
+      },
+      deleteItemAsync: async () => {},
+    };
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store: explodingStore,
+      onState: (state) => states.push(state.kind),
+    });
+    await expect(session.start()).rejects.toThrow('secure store down');
+    expect(states).not.toContain('paired');
+  });
 });
 
 describe('restorePairing / forgetPairing', () => {
@@ -244,7 +340,7 @@ describe('restorePairing / forgetPairing', () => {
   });
 
   it('forgetPairing apaga as credenciais', async () => {
-    const store = memoryStore({ 'm3udec…eUrl': 'http://h:1/api/v1', 'm3udec…oken': TOKEN });
+    const store = memoryStore({ [SECURE_KEY_BASE_URL]: 'http://h:1/api/v1', [SECURE_KEY_TOKEN]: TOKEN });
     await forgetPairing(store);
     expect(store.dump()).toEqual({});
   });

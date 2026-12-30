@@ -23,6 +23,7 @@ npm run typecheck    # tsc --noEmit
 npm run lint         # eslint .
 npm test             # jest (jest-expo)
 npm run check:contract  # valida o snapshot OpenAPI contra src/contract/endpoints.json
+npm run pair:smoke   # smoke de pareamento contra um gateway real (ver abaixo)
 ```
 
 ## Contrato (check:contract)
@@ -43,3 +44,29 @@ npm run android:dev
 
 O app usa o dev client (`expo-dev-client`); mudanças JS entram por fast
 refresh sem rebuild.
+
+## Pareamento (M7-03)
+
+Módulo `src/pairing`: entrada manual (`host:porta` + token de 64 hex) ou QR
+colado/escaneado no formato `m3udeck://host:porta?token=<64 hex>`; handshake
+em duas etapas (`GET /health` público antes de `GET /info` com Bearer) para
+diferenciar bloqueio de rede de token inválido; credenciais persistidas em
+`expo-secure-store` (o token nunca vai para AsyncStorage nem para logs) e
+reconexão automática com backoff exponencial (1s ×2, teto 30s, jitter
+50–100%). `invalid_token` é falha terminal; `unreachable`/`server_error`
+retentam.
+
+### Smoke contra gateway real (`pair:smoke`)
+
+```bash
+# handshake simples (token em arquivo — não deixe o token no histórico do shell)
+npm run pair:smoke -- --host 192.168.0.10 --port 8787 --token-file token.txt --expect paired
+npm run pair:smoke -- --host 192.168.0.10 --port 9999 --token-file token.txt --expect unreachable
+
+# caminho de aparelho: QR parseado sem o URL do Node, store com validação de
+# chaves do expo-secure-store e restart simulado por processo filho (--restore)
+npm run pair:smoke -- --host 192.168.0.10 --port 8787 --token-file token.txt --cycle store.json
+```
+
+Exits: 0 pareado (ou `--expect` satisfeito), 2 token inválido, 3 inacessível,
+4 server_error, 5 restore sem credencial, 1 uso/compilação errados.

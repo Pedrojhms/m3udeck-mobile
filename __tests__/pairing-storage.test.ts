@@ -15,6 +15,9 @@ import {
 const TOKEN = 'a'.repeat(64);
 const BASE_URL = 'http://192.168.0.10:8787/api/v1';
 
+/** Mesma validação de chave do expo-secure-store (SecureStore.js ensureValidKey). */
+const SECURE_KEY_PATTERN = /^[\w.-]+$/;
+
 interface MemoryStore extends SecureStoreLike {
   dump(): Record<string, string>;
 }
@@ -24,6 +27,12 @@ function memoryStore(initial?: Record<string, string>): MemoryStore {
   return {
     getItemAsync: async (key) => (map.has(key) ? map.get(key) ?? null : null),
     setItemAsync: async (key, value) => {
+      // No aparelho, chave fora do padrão faz o SecureStore lançar — o
+      // store em memória precisa reproduzir isso para os testes não
+      // mascarem chave inválida.
+      if (!SECURE_KEY_PATTERN.test(key)) {
+        throw new Error(`Invalid key provided to SecureStore: ${key}`);
+      }
       map.set(key, value);
     },
     deleteItemAsync: async (key) => {
@@ -32,6 +41,15 @@ function memoryStore(initial?: Record<string, string>): MemoryStore {
     dump: () => Object.fromEntries(map),
   };
 }
+
+describe('chaves do SecureStore', () => {
+  it('passam na validação /^[\\w.-]+$/ do expo-secure-store e são ASCII puro', () => {
+    for (const key of [SECURE_KEY_BASE_URL, SECURE_KEY_TOKEN]) {
+      expect(key).toMatch(SECURE_KEY_PATTERN);
+      expect(key).toMatch(/^[\x20-\x7e]+$/); // nenhum codepoint não-ASCII
+    }
+  });
+});
 
 describe('saveCredentials / loadCredentials', () => {
   it('round-trip: grava nas duas chaves e lê de volta', async () => {

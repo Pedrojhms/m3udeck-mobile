@@ -12,8 +12,12 @@
 import * as SecureStore from 'expo-secure-store';
 import { TOKEN_PATTERN } from './input';
 
-export const SECURE_KEY_BASE_URL = 'm3udec…eUrl';
-export const SECURE_KEY_TOKEN = 'm3udec…oken';
+// Chaves ASCII puras: o expo-secure-store valida com /^[\w.-]+$/
+// (ensureValidKey) e lança em qualquer outro caractere — no aparelho,
+// uma chave com U+2026 faria saveCredentials estourar e restorePairing
+// nunca encontrar a credencial.
+export const SECURE_KEY_BASE_URL = 'm3udeck.gateway.baseUrl';
+export const SECURE_KEY_TOKEN = 'm3udeck.gateway.token';
 
 export interface GatewayCredentials {
   /** baseUrl completa da API v1, ex. `http://192.168.0.10:8787/api/v1`. */

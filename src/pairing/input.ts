@@ -113,7 +113,7 @@ export function parseHostPort(input: string): HostPort {
 
 /** true quando o token tem o shape exato do gateway (64 hex minúsculos). */
 export function isValidToken(token: string): boolean {
-  return typeof token === 'string' && TOKEN_PATTERN.test(token)
+  return typeof token === 'string' && TOKEN_PATTERN.test(token);
 }
 
 export interface QrPayload {
@@ -123,9 +123,28 @@ export interface QrPayload {
 }
 
 /**
+ * Lê um parâmetro da query string sem usar o `URL` global — no React Native
+ * o `URL` trocado pelo runtime só reconhece `https?://` e devolveria
+ * hostname vazio para o scheme próprio `m3udeck://`.
+ */
+function readQueryParam(query: string, name: string): string {
+  for (const part of query.split('&')) {
+    const eq = part.indexOf('=');
+    const key = eq >= 0 ? part.slice(0, eq) : part;
+    if (key === name) return eq >= 0 ? part.slice(eq + 1) : '';
+  }
+  return '';
+}
+
+/**
  * Lê o payload do QR de pareamento: `m3udeck://host:porta?token=<64 hex>`.
  * O QR é a única fonte de token nesse formato — sem token na URI a
  * entrada é rejeitada (o QR completo do gateway sempre o carrega).
+ *
+ * Parse manual de propósito: não usa o `URL` global, que no React Native
+ * (react-native/Libraries/Blob/URL.js) só reconhece `https?://` e faria
+ * todo QR `m3udeck://` voltar hostname vazio no aparelho. As mensagens de
+ * erro nunca embutem a URI — o token não pode vazar para log/tela.
  */
 export function parseQrPayload(text: string): QrPayload {
   const trimmed = text.trim();
@@ -135,18 +154,14 @@ export function parseQrPayload(text: string): QrPayload {
       'QR esperado no formato m3udeck://host:porta?token=<64 hex>',
     );
   }
-  let url: URL;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw new PairingInputError('invalid_uri', `URI de pareamento ilegível: "${trimmed}"`);
-  }
-  const host = validateHost(url.hostname);
-  if (!url.port) {
-    throw new PairingInputError('invalid_port', 'porta obrigatória na URI do QR (ex. :8787)');
-  }
-  const port = validatePort(url.port);
-  const token = url.searchParams.get('token') ?? '';
+  const withoutScheme = trimmed.replace(/^m3udeck:\/\//i, '');
+  const queryIndex = withoutScheme.indexOf('?');
+  const authority = queryIndex >= 0 ? withoutScheme.slice(0, queryIndex) : withoutScheme;
+  const query = queryIndex >= 0 ? withoutScheme.slice(queryIndex + 1) : '';
+  // Reaproveita a validação de host/porta da entrada manual (a parte antes
+  // de `?` é exatamente `host:porta`, caminho/barra final tolerados).
+  const { host, port } = parseHostPort(authority);
+  const token = readQueryParam(query, 'token');
   if (!token) {
     throw new PairingInputError(
       'invalid_uri',
@@ -184,7 +199,9 @@ export function parsePairingInput(input: string, token?: string): PairingInput {
     return { baseUrl: buildBaseUrl(qr.host, qr.port), token: qr.token };
   }
   const { host, port } = parseHostPort(trimmed);
-  const candidate = (token ?? '').trim();
+  // Hex maiúsculo é frustração evitável: o gateway emite minúsculos, então
+  // normalizamos a entrada manual em vez de rejeitar.
+  const candidate = (token ?? '').trim().toLowerCase();
   if (!candidate) {
     throw new PairingInputError(
       'invalid_token',

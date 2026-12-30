@@ -3,28 +3,39 @@
  * Smoke de pareamento contra um gateway REAL (critério de aceite do M7-03:
  * "pareamento reproduzível com gateway real da LAN").
  *
- * Compila src/api + src/pairing (input/handshake) para CJS num diretório
- * temporário com o tsc do projeto e roda o handshake de verdade contra o
- * gateway informado — mesmo código que os testes de unidade exercise.
+ * Compila src/api + src/pairing (session puxa input/handshake/storage) para
+ * CJS num diretório temporário com o tsc do projeto e roda o fluxo de
+ * verdade contra o gateway informado — mesmo código que os testes de unidade
+ * exercise.
  *
- * Uso:
- *   node scripts/pair-smoke.mjs --host 192.168.0.10 --port 8787 --token <64hex>
- *   node scripts/pair-smoke.mjs --url http://192.168.0.10:8787 --token <64hex> --expect paired
- *   node scripts/pair-smoke.mjs --host 192.168.0.10 --port 8787 --token <64hex> --expect invalid_token
- *   node scripts/pair-smoke.mjs --host 192.168.0.10 --port 9999 --token <64hex> --expect unreachable
+ * Modos:
+ *   handshake simples:
+ *     node scripts/pair-smoke.mjs --host 192.168.0.10 --port 8787 --token-file token.txt
+ *     node scripts/pair-smoke.mjs --host 192.168.0.10 --port 9999 --token-file token.txt --expect unreachable
+ *   caminho de aparelho (--cycle): parseia o QR m3udeck:// SEM o URL do Node
+ *     (o URL do React Native só reconhece https?://), pareia contra o gateway
+ *     real, persiste num store de arquivo que valida chaves como o
+ *     expo-secure-store (/^[\w.-]+$/), e simula kill/reopen do app spawnando
+ *     este mesmo script em --restore, que lê o store, restaura a sessão e
+ *     pareia de novo. Exit 0 só com as duas fases ok.
+ *     node scripts/pair-smoke.mjs --host 192.168.0.10 --port 8787 --token-file token.txt --cycle store.json
+ *   fase de restore usada pelo --cycle (não chama manualmente):
+ *     node scripts/pair-smoke.mjs --restore store.json
  *
- * Saída: JSON do resultado no stdout. Exit: 0 pareado, 2 token inválido,
- * 3 inacessível, 4 server_error, 1 uso/compilação/espera errada.
+ * Saída: JSON do resultado no stdout. Exit: 0 pareado (ou --expect satisfeito),
+ * 2 token inválido, 3 inacessível, 4 server_error, 5 restore sem credencial,
+ * 1 uso/compilação/espera errada.
  */
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import Module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { request as httpRequest } from 'node:http';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT = fileURLToPath(import.meta.url);
 
 function parseArgs(argv) {
   const args = { timeoutMs: 5000 };
@@ -49,6 +60,12 @@ function parseArgs(argv) {
       case '--expect':
         args.expect = argv[++i];
         break;
+      case '--cycle':
+        args.cycle = argv[++i];
+        break;
+      case '--restore':
+        args.restore = argv[++i];
+        break;
       case '--timeout-ms':
         args.timeoutMs = Number(argv[++i]);
         break;
@@ -59,8 +76,10 @@ function parseArgs(argv) {
   if (args.tokenFile) {
     args.token = readFileSync(args.tokenFile, 'utf8').trim();
   }
-  if (!args.token) throw new Error('--token obrigatório (64 hex) — ou --token-file');
-  if (!args.url && (!args.host || !args.port)) {
+  if (!args.restore && !args.token) {
+    throw new Error('--token «redacted-secret» (64 hex) — ou --token-file');
+  }
+  if (!args.restore && !args.url && (!args.host || !args.port)) {
     throw new Error('informe --host e --port, ou --url');
   }
   if (args.expect && !['paired', 'invalid_token', 'unreachable', 'server_error'].includes(args.expect)) {
@@ -110,6 +129,48 @@ function nodeFetchAdapter() {
     });
 }
 
+/**
+ * Store de arquivo que reproduz as duas restrições do expo-secure-store no
+ * caminho de aparelho: validação de chave /^[\w.-]+$/ (lança como o
+ * ensureValidKey real) e persistência fora do processo (o "restart" do app
+ * lê o mesmo arquivo).
+ */
+function fileBackedStore(file) {
+  const KEY_PATTERN = /^[\w.-]+$/;
+  const read = () => {
+    try {
+      return JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      return {};
+    }
+  };
+  const write = (map) => writeFileSync(file, JSON.stringify(map), 'utf8');
+  const ensureKey = (key) => {
+    if (!KEY_PATTERN.test(key)) {
+      throw new Error(`Invalid key provided to SecureStore: ${key}`);
+    }
+  };
+  return {
+    getItemAsync: async (key) => {
+      ensureKey(key);
+      const map = read();
+      return key in map ? map[key] : null;
+    },
+    setItemAsync: async (key, value) => {
+      ensureKey(key);
+      const map = read();
+      map[key] = value;
+      write(map);
+    },
+    deleteItemAsync: async (key) => {
+      ensureKey(key);
+      const map = read();
+      delete map[key];
+      write(map);
+    },
+  };
+}
+
 function compilePairingSources() {
   const outDir = mkdtempSync(path.join(tmpdir(), 'm3udeck-pair-smoke-'));
   const tsc = path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
@@ -117,9 +178,8 @@ function compilePairingSources() {
     process.execPath,
     [
       tsc,
-      path.join(ROOT, 'src/api/index.ts'),
-      path.join(ROOT, 'src/pairing/input.ts'),
-      path.join(ROOT, 'src/pairing/handshake.ts'),
+      path.join(ROOT, 'src/pairing/session.ts'),
+      path.join(ROOT, 'src/pairing/storage.ts'),
       '--outDir', outDir,
       '--rootDir', path.join(ROOT, 'src'),
       '--ignoreConfig',
@@ -138,35 +198,155 @@ function compilePairingSources() {
   return outDir;
 }
 
+/**
+ * Carrega os módulos compilados. O require de 'expo-secure-store' é
+ * interceptado: fora do aparelho o módulo nativo não existe, e o smoke
+ * sempre injeta um store — se o código caísse no store default, o stub
+ * lança e o erro aparece.
+ */
+function loadCompiled(outDir) {
+  const originalLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'expo-secure-store') {
+      const unavailable = () => {
+        throw new Error('expo-secure-store nativo indisponível fora do aparelho — injete um store');
+      };
+      return { getItemAsync: unavailable, setItemAsync: unavailable, deleteItemAsync: unavailable };
+    }
+    return originalLoad.apply(this, arguments);
+  };
+  try {
+    const require = createRequire(path.join(outDir, 'smoke.cjs'));
+    return {
+      api: require(path.join(outDir, 'api', 'index.js')),
+      input: require(path.join(outDir, 'pairing', 'input.js')),
+      handshake: require(path.join(outDir, 'pairing', 'handshake.js')),
+      session: require(path.join(outDir, 'pairing', 'session.js')),
+      storage: require(path.join(outDir, 'pairing', 'storage.js')),
+    };
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+/** Roda `fn` sem o URL global — o URL do React Native não reconhece m3udeck://. */
+function withoutGlobalUrl(fn) {
+  const savedUrl = globalThis.URL;
+  delete globalThis.URL;
+  try {
+    return fn();
+  } finally {
+    globalThis.URL = savedUrl;
+  }
+}
+
+function reasonExitCode(result) {
+  if (result.ok) return 0;
+  if (result.reason === 'invalid_token') return 2;
+  if (result.reason === 'unreachable') return 3;
+  return 4;
+}
+
+function summarize(result, baseUrl) {
+  return result.ok
+    ? { ok: true, baseUrl, info: result.info }
+    : {
+        ok: false,
+        baseUrl,
+        reason: result.reason,
+        error: { code: result.error.code, status: result.error.status, message: result.error.message },
+      };
+}
+
+/** Fase --restore: kill/reopen do app — lê o store e pareia de novo. */
+async function runRestore(args, outDir) {
+  const mods = loadCompiled(outDir);
+  const session = await mods.session.restorePairing({
+    store: fileBackedStore(args.restore),
+    timeoutMs: args.timeoutMs,
+    fetchImpl: nodeFetchAdapter(),
+    persist: false,
+  });
+  if (!session) {
+    console.error(`restore: nenhuma credencial em ${args.restore}`);
+    process.exitCode = 5;
+    return;
+  }
+  const result = await session.start();
+  const credentials = await mods.storage.loadCredentials(fileBackedStore(args.restore));
+  console.log(
+    JSON.stringify(
+      {
+        phase: 'restore',
+        ...summarize(result, credentials?.baseUrl ?? '(desconhecida)'),
+      },
+      null,
+      2,
+    ),
+  );
+  process.exitCode = reasonExitCode(result);
+}
+
+/** Fase --cycle: QR sem URL do Node → pareamento → store validado → restart. */
+async function runCycle(args, outDir) {
+  const mods = loadCompiled(outDir);
+  const qr = `m3udeck://${args.host}:${args.port}?token=${args.token}`;
+  // O parse do QR roda sem o URL global: no aparelho quem parseia é o URL do
+  // React Native, que só reconhece https?:// — se o parser dependesse dele,
+  // aqui estouraria.
+  const parsed = withoutGlobalUrl(() => mods.input.parsePairingInput(qr));
+  const session = mods.session.connectPairing({
+    input: qr,
+    timeoutMs: args.timeoutMs,
+    fetchImpl: nodeFetchAdapter(),
+    store: fileBackedStore(args.cycle),
+  });
+  const paired = await session.start();
+  console.log(JSON.stringify({ phase: 'pair', ...summarize(paired, parsed.baseUrl) }, null, 2));
+  if (!paired.ok) {
+    process.exitCode = reasonExitCode(paired);
+    return;
+  }
+  // Kill/reopen: processo novo lê o mesmo arquivo de store e restaura.
+  const childExit = await new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [SCRIPT, '--restore', args.cycle, '--timeout-ms', String(args.timeoutMs)],
+      { stdio: 'inherit' },
+    );
+    child.on('close', resolve);
+  });
+  if (childExit !== 0) {
+    console.error(`restore (restart do app) falhou com exit ${childExit}`);
+    process.exitCode = 1;
+    return;
+  }
+  process.exitCode = 0;
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const outDir = compilePairingSources();
   try {
-    const require = createRequire(path.join(outDir, 'smoke.cjs'));
-    const { createApiClient } = require(path.join(outDir, 'api', 'index.js'));
-    const { parsePairingInput } = require(path.join(outDir, 'pairing', 'input.js'));
-    const { handshake } = require(path.join(outDir, 'pairing', 'handshake.js'));
-
+    if (args.restore) {
+      await runRestore(args, outDir);
+      return;
+    }
+    if (args.cycle) {
+      await runCycle(args, outDir);
+      return;
+    }
+    const mods = loadCompiled(outDir);
     const input = args.url ?? `http://${args.host}:${args.port}`;
-    const { baseUrl, token } = parsePairingInput(input, args.token);
-    const client = createApiClient({
+    const { baseUrl, token } = withoutGlobalUrl(() => mods.input.parsePairingInput(input, args.token));
+    const client = mods.api.createApiClient({
       baseUrl,
       token,
       timeoutMs: args.timeoutMs,
       fetchImpl: nodeFetchAdapter(),
     });
-    const result = await handshake(client);
-
-    const summary = result.ok
-      ? { ok: true, baseUrl, info: result.info }
-      : {
-          ok: false,
-          baseUrl,
-          reason: result.reason,
-          error: { code: result.error.code, status: result.error.status, message: result.error.message },
-        };
-    console.log(JSON.stringify(summary, null, 2));
-
+    const result = await mods.handshake.handshake(client);
+    console.log(JSON.stringify({ phase: 'handshake', ...summarize(result, baseUrl) }, null, 2));
     if (args.expect) {
       const actual = result.ok ? 'paired' : result.reason;
       if (actual !== args.expect) {
@@ -174,8 +354,11 @@ async function main() {
         process.exitCode = 1;
         return;
       }
+      // --expect satisfeito é sucesso: exit 0 (antes saía 2/3/4 e atrapalhava CI).
+      process.exitCode = 0;
+      return;
     }
-    process.exitCode = result.ok ? 0 : result.reason === 'invalid_token' ? 2 : result.reason === 'unreachable' ? 3 : 4;
+    process.exitCode = reasonExitCode(result);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

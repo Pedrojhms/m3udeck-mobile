@@ -88,6 +88,57 @@ describe('parseQrPayload', () => {
   });
 });
 
+describe('parseQrPayload — caminho de aparelho', () => {
+  it('roda com o URL do React Native (hostname vazio para m3udeck://) e sem URL algum', () => {
+    const savedUrl = globalThis.URL;
+    try {
+      // RN troca o URL global por um que só reconhece https?:// — para o
+      // scheme próprio, hostname volta ''. O parser não pode depender dele.
+      class RNLikeURL {
+        hostname = '';
+        port = '';
+        searchParams = new URLSearchParams();
+      }
+      globalThis.URL = RNLikeURL as unknown as typeof URL;
+      expect(parseQrPayload(`m3udeck://192.168.0.10:8787?token=${TOKEN}`)).toEqual({
+        host: '192.168.0.10',
+        port: 8787,
+        token: TOKEN,
+      });
+      // E também sem URL global algum.
+      delete (globalThis as { URL?: unknown }).URL;
+      expect(parsePairingInput(`m3udeck://Gateway.Local:8787?token=${'b'.repeat(64)}`).token).toBe(
+        'b'.repeat(64),
+      );
+    } finally {
+      globalThis.URL = savedUrl;
+    }
+  });
+
+  it('mensagens de erro nunca embutem a URI nem o token', () => {
+    const cases = [
+      `m3udeck://192.168.0.10:8787?token=${TOKEN63}`,
+      `m3udeck://192.168.0.10:8787?token=${TOKEN64UPPER}`,
+      `m3udeck://999.1.1.1:8787?token=${TOKEN}`,
+      'm3udeck://192.168.0.10:8787?token=***',
+    ];
+    for (const input of cases) {
+      let message = '';
+      try {
+        parseQrPayload(input);
+        throw new Error('deveria ter lançado');
+      } catch (error) {
+        expect(error).toBeInstanceOf(PairingInputError);
+        message = (error as Error).message;
+      }
+      expect(message).not.toContain(TOKEN);
+      expect(message).not.toContain(TOKEN63);
+      expect(message).not.toContain(TOKEN64UPPER);
+      expect(message).not.toContain('deadbeef');
+    }
+  });
+});
+
 describe('parsePairingInput', () => {
   it('entrada manual host:porta + token', () => {
     expect(parsePairingInput('192.168.0.10:8787', TOKEN)).toEqual({
@@ -98,6 +149,10 @@ describe('parsePairingInput', () => {
 
   it('token com espaços é aparado', () => {
     expect(parsePairingInput('192.168.0.10:8787', `  ${TOKEN}  `).token).toBe(TOKEN);
+  });
+
+  it('token manual em maiúsculas é normalizado (hex do gateway é minúsculo)', () => {
+    expect(parsePairingInput('192.168.0.10:8787', TOKEN64UPPER).token).toBe(TOKEN);
   });
 
   it('QR colado dispensa o campo de token', () => {
