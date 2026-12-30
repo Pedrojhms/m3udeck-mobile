@@ -1,0 +1,473 @@
+# Snapshot congelado do contrato OpenAPI v1 do M3UDeck Gateway/BFF.
+# Origem: iptv-windows-player/docs/openapi/v1.yaml (main, commit 6b6ec62) em 2026-12-30.
+# Nao editar aqui: atualizar na origem e recongelar (ver README).
+openapi: 3.1.0
+info:
+  title: M3UDeck Gateway/BFF API
+  version: 1.0.0
+  summary: Contrato oficial da camada Gateway/BFF do M3UDeck (ADR-004).
+  description: |
+    HTTP + JSON servido por `@m3udeck/gateway` sobre `@m3udeck/core`.
+    Auth: header `Authorization: Bearer <token>` em todas as rotas, exceto `GET /api/v1/health`.
+    O token nunca aparece em logs nem em query string.
+    Perfis BFF: parâmetro de query `profile` (`desktop` | `mobile` | `tv`, default `desktop`)
+    controla a projeção da resposta — `mobile`/`tv` recebem respostas enxutas.
+    Erros seguem o modelo único `{ error: { code, message } }`.
+    Segurança LAN: a API nunca expõe `file://` nem leitura arbitrária de disco.
+    Sanitização na fronteira: `location` de fontes locais vira string vazia,
+    credenciais `user:pass@` são removidas de URLs http(s) e mensagens livres
+    (`lastError` de fontes, `error` de jobs) passam por redação de
+    caminhos/credenciais (caminhos absolutos → `[caminho]`).
+servers:
+  - url: http://{host}:{port}/api/v1
+    variables:
+      host:
+        default: 192.168.0.10
+        description: IP LAN do Desktop (ou do host headless).
+      port:
+        default: "8787"
+        description: Porta configurável do gateway (default 8787).
+tags:
+  - name: system
+  - name: sources
+  - name: catalog
+  - name: history
+  - name: stream
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Liveness (público, sem auth).
+      security: []
+      responses:
+        "200":
+          description: Gateway vivo.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /info:
+    get:
+      tags: [system]
+      operationId: getInfo
+      summary: Versão do app, capacidades e estado do gateway.
+      parameters:
+        - $ref: "#/components/parameters/Profile"
+      responses:
+        "200":
+          description: Informações do gateway.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /sources:
+    get:
+      tags: [sources]
+      operationId: listSources
+      summary: Fontes de playlist cadastradas.
+      parameters:
+        - $ref: "#/components/parameters/Profile"
+      responses:
+        "200":
+          description: Lista de fontes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PlaylistSource" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /sources/{id}/sync:
+    post:
+      tags: [sources]
+      operationId: syncSource
+      summary: Dispara sync de uma fonte; progresso por polling do job id (SSE é alternativa permitida, não obrigatória no v1). Rate-limit básico nesta rota.
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+      responses:
+        "202":
+          description: Job aceito.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429":
+          description: Rate-limit — sync já em execução para esta fonte.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: rate_limited, message: "sync already running for this source" } }
+  /jobs/{id}:
+    get:
+      tags: [sources]
+      operationId: getJob
+      summary: Estado/progresso de um job de sync.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Estado do job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /catalog:
+    get:
+      tags: [catalog]
+      operationId: listCatalog
+      summary: Catálogo paginado com filtros e busca FTS5.
+      parameters:
+        - $ref: "#/components/parameters/Profile"
+        - name: category
+          in: query
+          schema: { $ref: "#/components/schemas/MediaCategory" }
+        - name: sourceId
+          in: query
+          schema: { type: string }
+        - name: groupTitle
+          in: query
+          schema: { type: string }
+        - name: search
+          in: query
+          description: Busca textual via FTS5.
+          schema: { type: string }
+        - name: favoritesOnly
+          in: query
+          schema: { type: boolean }
+        - name: recentOnly
+          in: query
+          schema: { type: boolean }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: Página do catálogo.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, offset, limit]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/MediaItem" }
+                  total: { type: integer }
+                  offset: { type: integer }
+                  limit: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /catalog/groups:
+    get:
+      tags: [catalog]
+      operationId: listGroups
+      summary: Grupos agregados do catálogo.
+      parameters:
+        - $ref: "#/components/parameters/Profile"
+        - name: category
+          in: query
+          schema: { $ref: "#/components/schemas/MediaCategory" }
+        - name: sourceId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Grupos com contagem.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/GroupSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /catalog/{id}/favorite:
+    post:
+      tags: [catalog]
+      operationId: setFavorite
+      summary: Define o favorito de um item do catálogo (o body { favorite } fixa o estado desejado).
+      parameters:
+        - $ref: "#/components/parameters/CatalogId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [favorite]
+              properties:
+                favorite: { type: boolean }
+      responses:
+        "200":
+          description: Item atualizado.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MediaItem" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /history/{id}:
+    put:
+      tags: [history]
+      operationId: putHistory
+      summary: Atualiza última reprodução (timestamp + posição).
+      parameters:
+        - $ref: "#/components/parameters/CatalogId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lastWatchedAt]
+              properties:
+                lastWatchedAt:
+                  type: string
+                  format: date-time
+                lastPositionSec: { type: number, minimum: 0 }
+      responses:
+        "200":
+          description: Histórico gravado.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string }
+                  lastWatchedAt: { type: string, format: date-time }
+                  lastPositionSec: { type: number }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /stream/{id}:
+    get:
+      tags: [stream]
+      operationId: getStream
+      summary: Resolve URL + headers para Direct Play pelo cliente. Ponto de extensão para proxy/remux futuro (campo `mode` reservado).
+      parameters:
+        - $ref: "#/components/parameters/CatalogId"
+        - $ref: "#/components/parameters/Profile"
+        - name: mode
+          in: query
+          description: Reservado para futuro proxy/remux; `direct` é o único valor no v1.
+          schema: { type: string, enum: [direct], default: direct }
+      responses:
+        "200":
+          description: Link de reprodução.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamLink" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token local gerado no primeiro enable do gateway (crypto.randomBytes(32).hex); rotação nas Configurações.
+  parameters:
+    Profile:
+      name: profile
+      in: query
+      description: Perfil BFF — controla a projeção da resposta (mobile/tv recebem projeções enxutas).
+      schema:
+        type: string
+        enum: [desktop, mobile, tv]
+        default: desktop
+    SourceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    CatalogId:
+      name: id
+      in: path
+      required: true
+      description: ID determinístico do item do catálogo (sourceId + streamUrl + title).
+      schema: { type: string }
+  responses:
+    Unauthorized:
+      description: Token ausente ou inválido.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: unauthorized, message: "invalid or missing bearer token" } }
+    NotFound:
+      description: Recurso inexistente.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: not_found, message: "resource not found" } }
+    BadRequest:
+      description: Requisição inválida.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: bad_request, message: "invalid request body" } }
+  schemas:
+    MediaCategory:
+      type: string
+      enum: [live, movie, series]
+    PlaylistSourceKind:
+      type: string
+      enum: [url, file]
+    PlaylistCategoryHint:
+      type: string
+      enum: [auto, live, movie, series]
+    PlaylistSource:
+      type: object
+      required: [id, name, kind, location, categoryHint, enabled, autoRefresh, itemCount]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { $ref: "#/components/schemas/PlaylistSourceKind" }
+        location:
+          type: string
+          description: >-
+            URL HTTP/HTTPS ou caminho de arquivo local no Desktop (metadado;
+            nunca servido como conteúdo). Na fronteira da LAN: caminhos locais
+            viram string vazia e credenciais `user:pass@` são removidas de URLs.
+        categoryHint: { $ref: "#/components/schemas/PlaylistCategoryHint" }
+        enabled: { type: boolean }
+        autoRefresh: { type: boolean }
+        lastSyncedAt: { type: [string, "null"], format: date-time }
+        itemCount: { type: integer }
+        lastError:
+          type: [string, "null"]
+          description: >-
+            Mensagem do último erro de sync; sanitizada na fronteira da LAN
+            (caminhos absolutos → `[caminho]`, credenciais removidas).
+    MediaItem:
+      type: object
+      required: [id, sourceId, title, streamUrl, category, groupTitle, isFavorite]
+      properties:
+        id: { type: string }
+        sourceId: { type: string }
+        title: { type: string }
+        streamUrl: { type: string }
+        category: { $ref: "#/components/schemas/MediaCategory" }
+        groupTitle: { type: string }
+        tvgId: { type: string }
+        tvgName: { type: string }
+        tvgLogo: { type: string }
+        headers:
+          type: object
+          description: Headers HTTP para o stream (userAgent/referrer). Presente apenas no perfil desktop.
+          properties:
+            userAgent: { type: string }
+            referrer: { type: string }
+        seriesMeta:
+          type: object
+          description: Metadados de série. Presente apenas no perfil desktop.
+          properties:
+            seriesName: { type: string }
+            season: { type: integer }
+            episode: { type: integer }
+        isFavorite: { type: boolean }
+        lastWatchedAt: { type: string, format: date-time }
+        lastPositionSec: { type: number }
+    GroupSummary:
+      type: object
+      required: [name, category, count]
+      properties:
+        name: { type: string }
+        category: { $ref: "#/components/schemas/MediaCategory" }
+        count: { type: integer }
+    Job:
+      type: object
+      required: [id, state]
+      properties:
+        id: { type: string }
+        sourceId: { type: string }
+        state:
+          type: string
+          enum: [queued, running, done, error]
+        progress:
+          type: [number, "null"]
+          description: Progresso 0..1 durante `running`.
+        itemCount: { type: integer }
+        error:
+          type: [string, "null"]
+          description: >-
+            Mensagem de falha do job; sanitizada na fronteira da LAN
+            (caminhos absolutos → `[caminho]`, credenciais removidas).
+    Info:
+      type: object
+      required: [version, gateway, capabilities]
+      properties:
+        version:
+          type: string
+          description: "Versão do app (ex.: 0.2.0)."
+        gateway:
+          type: object
+          required: [port, profile]
+          properties:
+            port: { type: integer }
+            profile: { type: string, enum: [desktop, mobile, tv] }
+        capabilities:
+          type: object
+          required: [profiles, sync, favorite, history, stream]
+          properties:
+            profiles:
+              type: array
+              items: { type: string, enum: [desktop, mobile, tv] }
+            sync: { type: boolean }
+            favorite: { type: boolean }
+            history: { type: boolean }
+            stream: { type: boolean }
+        status:
+          type: string
+          description: "Estado geral (ex.: ok, degraded)."
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    StreamLink:
+      type: object
+      required: [id, url, mode]
+      properties:
+        id: { type: string }
+        url:
+          type: string
+          description: URL do stream para Direct Play pelo cliente.
+        headers:
+          type: object
+          description: Headers a acompanhar na requisição do stream (ausentes no v1 se o item não os tiver).
+          properties:
+            userAgent: { type: string }
+            referrer: { type: string }
+        mode:
+          type: string
+          enum: [direct]
+          description: Reservado; `direct` no v1 (proxy/remux futuro).
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [unauthorized, not_found, bad_request, rate_limited, internal]
+            message: { type: string }

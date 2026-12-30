@@ -1,0 +1,14 @@
+{
+  "endpoints": [
+    { "path": "/health", "method": "get", "operationId": "getHealth" },
+    { "path": "/info", "method": "get", "operationId": "getInfo" },
+    { "path": "/sources", "method": "get", "operationId": "listSources" },
+    { "path": "/sources/{id}/sync", "method": "post", "operationId": "syncSource" },
+    { "path": "/jobs/{id}", "method": "get", "operationId": "getJob" },
+    { "path": "/catalog", "method": "get", "operationId": "listCatalog" },
+    { "path": "/catalog/groups", "method": "get", "operationId": "listGroups" },
+    { "path": "/catalog/{id}/favorite", "method": "post", "operationId": "setFavorite" },
+    { "path": "/history/{id}", "method": "put", "operationId": "putHistory" },
+    { "path": "/stream/{id}", "method": "get", "operationId": "getStream" }
+  ]
+}
