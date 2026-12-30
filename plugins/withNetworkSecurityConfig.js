@@ -1,11 +1,11 @@
 /**
  * Config plugin: injeta network_security_config.xml no build Android e
- * referencia ele no AndroidManifest (android:networkSecurityConfig).
+ * referencia ele no AndroidManifest (android:networkSecurityConfig), além
+ * de gravar android:usesCleartextTraffic="true" no manifest principal.
  *
  * Política: LAN-first — cleartext HTTP permitido (o Gateway/BFF do M3UDeck
  * serve em http:// na rede local). O escopo fino por domínio fica a cargo
- * do app; aqui o base-config libera cleartext para todo o tráfego,
- * complementando android:usesCleartextTraffic no manifest.
+ * do app; aqui o base-config libera cleartext para todo o tráfego.
  */
 const { withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
 const fs = require('fs');
@@ -45,6 +45,7 @@ const withNetworkSecurityConfig = (config) => {
   return withAndroidManifest(config, async (cfg) => {
     cfg.modResults.manifest.$['android:networkSecurityConfig'] =
       '@xml/network_security_config';
+    cfg.modResults.manifest.$['android:usesCleartextTraffic'] = 'true';
     return cfg;
   });
 };
