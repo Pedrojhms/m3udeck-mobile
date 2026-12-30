@@ -1,0 +1,251 @@
+/**
+ * Testes da sessão de pareamento (M7-03): máquina de estados, backoff
+ * exponencial com jitter e teto, retry até parear, token inválido como
+ * falha terminal, stop() interrompendo o loop, persistência no
+ * SecureStore e os caminhos altos connectPairing/restorePairing.
+ */
+import { connectPairing, forgetPairing, restorePairing, type PairingState, type SecureStoreLike } from '../src/pairing';
+import { INFO_BODY, nodeFetchAdapter, startMockGateway, type MockGateway, type MockRoute } from './support/gateway-mock';
+
+const TOKEN = 'a'.repeat(64);
+
+interface MemoryStore extends SecureStoreLike {
+  dump(): Record<string, string>;
+}
+
+function memoryStore(initial?: Record<string, string>): MemoryStore {
+  const map = new Map(Object.entries(initial ?? {}));
+  return {
+    getItemAsync: async (key) => (map.has(key) ? map.get(key) ?? null : null),
+    setItemAsync: async (key, value) => {
+      map.set(key, value);
+    },
+    deleteItemAsync: async (key) => {
+      map.delete(key);
+    },
+    dump: () => Object.fromEntries(map),
+  };
+}
+
+const OK_HEALTH: MockRoute = { body: { status: 'ok' } };
+const OK_INFO: MockRoute = { body: INFO_BODY };
+
+/** /health falha `failures` vezes com 500 e depois passa. */
+function flakyHealth(failures: number): MockRoute {
+  let calls = 0;
+  return () => {
+    calls += 1;
+    return calls <= failures
+      ? { status: 500, body: { error: { code: 'internal', message: 'down' } } }
+      : { body: { status: 'ok' } };
+  };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitUntil: tempo esgotado');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+describe('PairingSession — start()', () => {
+  let mock: MockGateway;
+
+  afterEach(async () => {
+    await mock?.close();
+  });
+
+  it('handshake ok → estado paired e credenciais persistidas', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const store = memoryStore();
+    const states: PairingState['kind'][] = [];
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+      onState: (state) => states.push(state.kind),
+    });
+    const result = await session.start();
+    expect(result.ok).toBe(true);
+    expect(states).toEqual(['pairing', 'paired']);
+    expect(session.currentState).toEqual({ kind: 'paired', info: INFO_BODY });
+    expect(store.dump()[ 'm3udec…eUrl']).toBe(`http://127.0.0.1:${mock.port}/api/v1`);
+    expect(store.dump()['m3udec…oken']).toBe(TOKEN);
+  });
+
+  it('QR como entrada: connectPairing pareia com a URI m3udeck://', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const session = connectPairing({
+      input: `m3udeck://127.0.0.1:${mock.port}?token=${TOKEN}`,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+    });
+    const result = await session.start();
+    expect(result.ok).toBe(true);
+  });
+
+  it('rede cai 2x e depois volta: retry com backoff 1s/2s até parear', async () => {
+    mock = await startMockGateway({ 'GET /health': flakyHealth(2), 'GET /info': OK_INFO });
+    const delays: number[] = [];
+    const states: PairingState[] = [];
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      random: () => 1, // jitter no teto: atraso cheio
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      onState: (state) => states.push(state),
+    });
+    const result = await session.start();
+    expect(result.ok).toBe(true);
+    expect(delays).toEqual([1000, 2000]);
+    expect(states.map((state) => state.kind)).toEqual([
+      'pairing',
+      'retrying',
+      'pairing',
+      'retrying',
+      'pairing',
+      'paired',
+    ]);
+    expect(states[1]).toMatchObject({ kind: 'retrying', attempt: 1, delayMs: 1000, reason: 'server_error' });
+    expect(states[3]).toMatchObject({ kind: 'retrying', attempt: 2, delayMs: 2000, reason: 'server_error' });
+    expect(session.attemptCount).toBe(2);
+  });
+
+  it('jitter em 0 → atraso pela metade do exponencial', async () => {
+    mock = await startMockGateway({ 'GET /health': flakyHealth(2), 'GET /info': OK_INFO });
+    const delays: number[] = [];
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      random: () => 0,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+    });
+    await session.start();
+    expect(delays).toEqual([500, 1000]);
+  });
+
+  it('backoff respeita o teto maxDelayMs', async () => {
+    mock = await startMockGateway({ 'GET /health': flakyHealth(6), 'GET /info': OK_INFO });
+    const delays: number[] = [];
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      random: () => 1,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+    });
+    await session.start();
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 30000]);
+  });
+
+  it('token inválido → falha terminal, sem retry', async () => {
+    mock = await startMockGateway({
+      'GET /health': OK_HEALTH,
+      'GET /info': {
+        status: 401,
+        body: { error: { code: 'unauthorized', message: 'invalid or missing bearer token' } },
+      },
+    });
+    const sleep = jest.fn(async () => {});
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      sleep,
+    });
+    const result = await session.start();
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('invalid_token');
+    expect(session.currentState).toMatchObject({ kind: 'failed', reason: 'invalid_token' });
+    expect(sleep).not.toHaveBeenCalled();
+    expect(session.attemptCount).toBe(0);
+  });
+
+  it('stop() no meio do retry interrompe o loop e trava em stopped', async () => {
+    mock = await startMockGateway({ 'GET /health': { status: 500, body: {} }, 'GET /info': OK_INFO });
+    const sleepControl: { release: (() => void) | null } = { release: null };
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      persist: false,
+      sleep: () =>
+        new Promise<void>((resolve) => {
+          sleepControl.release = () => resolve();
+        }),
+    });
+    const starting = session.start();
+    await waitUntil(() => session.currentState.kind === 'retrying');
+    session.stop();
+    sleepControl.release?.();
+    const result = await starting;
+    expect(result.ok).toBe(false);
+    expect(session.currentState.kind).toBe('stopped');
+    // Nenhuma requisição depois do stop: só o primeiro handshake rodou.
+    const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
+    expect(healthCalls).toHaveLength(1);
+  });
+
+  it('persist: false não grava nada no store', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const store = memoryStore();
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+      persist: false,
+    });
+    await session.start();
+    expect(store.dump()).toEqual({});
+  });
+});
+
+describe('restorePairing / forgetPairing', () => {
+  let mock: MockGateway;
+
+  afterEach(async () => {
+    await mock?.close();
+  });
+
+  it('restaura do SecureStore e pareia de novo', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const store = memoryStore();
+    await connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+    }).start();
+    const session = await restorePairing({ store, fetchImpl: nodeFetchAdapter(), persist: false });
+    expect(session).not.toBeNull();
+    const result = await session?.start();
+    expect(result?.ok).toBe(true);
+  });
+
+  it('sem credenciais salvas → null', async () => {
+    const session = await restorePairing({ store: memoryStore() });
+    expect(session).toBeNull();
+  });
+
+  it('forgetPairing apaga as credenciais', async () => {
+    const store = memoryStore({ 'm3udec…eUrl': 'http://h:1/api/v1', 'm3udec…oken': TOKEN });
+    await forgetPairing(store);
+    expect(store.dump()).toEqual({});
+  });
+});
