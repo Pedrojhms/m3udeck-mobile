@@ -65,7 +65,9 @@ export interface HostPort {
 
 function validatePort(portRaw: string): number {
   if (!/^\d+$/.test(portRaw)) {
-    throw new PairingInputError('invalid_port', `porta inválida: "${portRaw}"`);
+    // Mensagem estática: texto cru nunca entra na mensagem (token colado
+    // na porta não pode vazar para log/tela).
+    throw new PairingInputError('invalid_port', 'porta inválida (apenas dígitos, ex. 8787)');
   }
   const port = Number(portRaw);
   if (port < 1 || port > 65535) {
@@ -81,7 +83,8 @@ function validateHost(host: string): string {
   }
   const valid = looksLikeIPv4(normalized) ? isIPv4(normalized) : isHostname(normalized);
   if (!valid) {
-    throw new PairingInputError('invalid_host', `host inválido: "${host}"`);
+    // Mensagem estática: o host cru pode trazer userinfo/token colado.
+    throw new PairingInputError('invalid_host', 'host inválido (IP ou hostname da LAN)');
   }
   return normalized;
 }
@@ -89,6 +92,10 @@ function validateHost(host: string): string {
 /**
  * Interpreta `host`, `host:porta`, `http://host:porta` ou
  * `https://host:porta` (caminho e barra final são tolerados e descartados).
+ * A authority termina no primeiro caractere de URI fora de host:porta —
+ * `/`, `?`, `#`, `&` (query malformada sem `?`) ou `@` (userinfo): assim
+ * texto colado (ex. o QR inteiro no campo manual) é cortado antes da
+ * validação e nunca chega às mensagens de erro.
  */
 export function parseHostPort(input: string): HostPort {
   const trimmed = input.trim();
@@ -96,8 +103,8 @@ export function parseHostPort(input: string): HostPort {
     throw new PairingInputError('invalid_host', 'host obrigatório (IP ou hostname da LAN)');
   }
   let rest = trimmed.replace(/^https?:\/\//i, '');
-  const slash = rest.indexOf('/');
-  if (slash >= 0) rest = rest.slice(0, slash);
+  const cut = rest.search(/[/?#&@]/);
+  if (cut >= 0) rest = rest.slice(0, cut);
   if (!rest) {
     throw new PairingInputError('invalid_host', 'host obrigatório (IP ou hostname da LAN)');
   }
@@ -161,7 +168,9 @@ export function parseQrPayload(text: string): QrPayload {
   // Reaproveita a validação de host/porta da entrada manual (a parte antes
   // de `?` é exatamente `host:porta`, caminho/barra final tolerados).
   const { host, port } = parseHostPort(authority);
-  const token = readQueryParam(query, 'token');
+  // Mesma normalização da entrada manual: hex maiúsculo é frustração
+  // evitável — o gateway emite minúsculos.
+  const token = readQueryParam(query, 'token').trim().toLowerCase();
   if (!token) {
     throw new PairingInputError(
       'invalid_uri',

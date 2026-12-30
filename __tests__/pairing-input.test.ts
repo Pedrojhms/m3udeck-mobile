@@ -74,7 +74,6 @@ describe('parseQrPayload', () => {
     ['m3udeck://192.168.0.10:8787', 'invalid_uri'], // sem token
     [`m3udeck://192.168.0.10?token=${TOKEN64C}`, 'invalid_port'], // sem porta
     [`m3udeck://192.168.0.10:8787?token=${TOKEN63}`, 'invalid_token'],
-    [`m3udeck://192.168.0.10:8787?token=${TOKEN64UPPER}`, 'invalid_token'],
     ['https://192.168.0.10:8787', 'invalid_uri'], // scheme errado
     ['m3udeck://', 'invalid_host'],
   ])('rejeita %s com %s', (input, reason) => {
@@ -85,6 +84,14 @@ describe('parseQrPayload', () => {
       expect(error).toBeInstanceOf(PairingInputError);
       expect((error as PairingInputError).reason).toBe(reason);
     }
+  });
+
+  it('token do QR em maiúsculas é normalizado (mesma regra da entrada manual)', () => {
+    expect(parseQrPayload(`m3udeck://192.168.0.10:8787?token=${TOKEN64UPPER}`)).toEqual({
+      host: '192.168.0.10',
+      port: 8787,
+      token: TOKEN,
+    });
   });
 });
 
@@ -118,7 +125,7 @@ describe('parseQrPayload — caminho de aparelho', () => {
   it('mensagens de erro nunca embutem a URI nem o token', () => {
     const cases = [
       `m3udeck://192.168.0.10:8787?token=${TOKEN63}`,
-      `m3udeck://192.168.0.10:8787?token=${TOKEN64UPPER}`,
+      `m3udeck://192.168.0.10:8787?token=${'g'.repeat(64)}`,
       `m3udeck://999.1.1.1:8787?token=${TOKEN}`,
       'm3udeck://192.168.0.10:8787?token=***',
     ];
@@ -133,8 +140,36 @@ describe('parseQrPayload — caminho de aparelho', () => {
       }
       expect(message).not.toContain(TOKEN);
       expect(message).not.toContain(TOKEN63);
-      expect(message).not.toContain(TOKEN64UPPER);
       expect(message).not.toContain('deadbeef');
+    }
+  });
+});
+
+describe('token nunca vaza em mensagens de erro — caminho do parseHostPort', () => {
+  // Token com conteúdo distinto: vazamento parcial (fatias de 16 chars)
+  // também conta como vazamento.
+  const LEAK = 'abcdef0123456789'.repeat(4);
+  const cases: [string, (input: string) => unknown][] = [
+    // QR malformado: `&token=` sem `?` — a authority seria a string inteira.
+    [`m3udeck://192.168.0.2:18787&token=${LEAK}`, (input) => parseQrPayload(input)],
+    // QR com userinfo: o token vive antes do `@`.
+    [`m3udeck://${LEAK}@host:8787`, (input) => parseQrPayload(input)],
+    // QR colado no campo manual (o caso mais provável na UI): `?token=` na porta.
+    [`192.168.0.2:18787?token=${LEAK}`, (input) => parsePairingInput(input)],
+    // Manual com porta não-digital seguida de query colada.
+    [`192.168.0.2:18787x?token=${LEAK}`, (input) => parseHostPort(input)],
+  ];
+  it.each(cases)('mensagem estática sem o token: %s', (_input, run) => {
+    let message = '';
+    try {
+      run(_input);
+      throw new Error('deveria ter lançado');
+    } catch (error) {
+      expect(error).toBeInstanceOf(PairingInputError);
+      message = (error as Error).message;
+    }
+    for (let i = 0; i + 16 <= LEAK.length; i += 16) {
+      expect(message).not.toContain(LEAK.slice(i, i + 16));
     }
   });
 });

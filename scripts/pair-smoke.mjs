@@ -77,7 +77,7 @@ function parseArgs(argv) {
     args.token = readFileSync(args.tokenFile, 'utf8').trim();
   }
   if (!args.restore && !args.token) {
-    throw new Error('--token «redacted-secret» (64 hex) — ou --token-file');
+    throw new Error('--token <64 hex> — ou --token-file');
   }
   if (!args.restore && !args.url && (!args.host || !args.port)) {
     throw new Error('informe --host e --port, ou --url');

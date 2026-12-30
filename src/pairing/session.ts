@@ -165,9 +165,17 @@ export class PairingSession {
         const { credentials, persist, store } = this.options;
         // Persiste ANTES de emitir `paired`: se o save falhar, a UI não
         // pode ter já mostrado "pareado".
-        if (persist !== false && credentials) {
+        if (persist !== false && credentials && !this.stopped) {
           await saveCredentials(credentials, store);
+          // stop() pode chegar durante o save (no aparelho o Keystore é
+          // assíncrono): reverte a gravação para honrar "stop() trava em
+          // stopped" — credencial de sessão cancelada não fica órfã.
+          if (this.stopped) {
+            await clearCredentials(store).catch(() => undefined);
+          }
         }
+        // Re-checa após o await: stop() durante o save não termina em paired.
+        if (this.stopped) break;
         this.setState({ kind: 'paired', info: result.info });
         return result;
       }

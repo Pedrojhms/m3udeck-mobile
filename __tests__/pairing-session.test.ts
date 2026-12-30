@@ -10,6 +10,7 @@ import {
   connectPairing,
   forgetPairing,
   restorePairing,
+  type PairingSession,
   type PairingState,
   type SecureStoreLike,
 } from '../src/pairing';
@@ -309,6 +310,37 @@ describe('PairingSession — start()', () => {
     });
     await expect(session.start()).rejects.toThrow('secure store down');
     expect(states).not.toContain('paired');
+  });
+
+  it('stop() durante o saveCredentials trava em stopped e reverte a gravação', async () => {
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const base = memoryStore();
+    const states: PairingState['kind'][] = [];
+    // No aparelho o save é assíncrono (Keystore): stop() pode chegar no
+    // meio — o store controlável chama stop() durante o primeiro setItem.
+    const holder: { session: PairingSession | null } = { session: null };
+    const store: SecureStoreLike = {
+      getItemAsync: (key) => base.getItemAsync(key),
+      setItemAsync: async (key, value) => {
+        await base.setItemAsync(key, value);
+        holder.session?.stop();
+      },
+      deleteItemAsync: (key) => base.deleteItemAsync(key),
+    };
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+      onState: (state) => states.push(state.kind),
+    });
+    holder.session = session;
+    await session.start();
+    // Estado final travado em stopped: nenhum `paired` após o cancelamento.
+    expect(session.currentState.kind).toBe('stopped');
+    expect(states).toEqual(['pairing', 'stopped']);
+    // Save revertido: credencial de sessão cancelada não fica órfã no store.
+    expect(base.dump()).toEqual({});
   });
 });
 
