@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = new URL("..", import.meta.url).pathname.replace(/^\/?([A-Za-z]:)/, "$1");
-execFileSync("npx", ["expo", "prebuild", "--platform", "android", "--no-install"], { cwd: root, stdio: "inherit" });
+execFileSync("npx", ["expo", "prebuild", "--platform", "android", "--no-install"], { cwd: root, stdio: "inherit", shell: process.platform === "win32" });
 const gp = join(root, "android/gradle.properties");
 let txt = readFileSync(gp, "utf8");
 const lines = [
