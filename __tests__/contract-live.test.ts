@@ -26,6 +26,11 @@
  * principal (default: vizinho do repo mobile,
  * ../iptv-windows-player/packages/gateway). O gateway precisa estar
  * buildado (dist/headless.js) e o core também (../core/dist/index.js).
+ *
+ * B2: sem dist/headless.js a suíte pula limpo — o describe é condicional
+ * (describe.skip) com mensagem acionável no console, em vez de falhar no
+ * beforeAll. Com o gateway buildado, a validação de schema permanece
+ * estrita (drift continua quebrando o build).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -56,6 +61,20 @@ const GATEWAY_DIR =
 const HEADLESS_PATH = join(GATEWAY_DIR, 'dist', 'headless.js');
 const CORE_ENTRY = pathToFileURL(resolve(GATEWAY_DIR, '..', 'core', 'dist', 'index.js')).href;
 const SPEC_PATH = join(REPO_ROOT, 'docs', 'openapi', 'v1.yaml');
+
+// --- B2: skip condicional sem dist do gateway ------------------------------
+// Sem o headless buildado a suíte inteira pula limpo (mensagem acionável no
+// console) em vez de falhar no beforeAll. Com o gateway presente, tudo roda
+// e a validação de schema segue estrita.
+const GATEWAY_DIST_READY = existsSync(HEADLESS_PATH);
+const GATEWAY_SKIP_MESSAGE =
+  `contract-live pulado: gateway real não buildado — ${HEADLESS_PATH} ausente. ` +
+  'Rode npm run build no repo principal (iptv-windows-player) ou aponte ' +
+  'M3UDECK_GATEWAY_DIR para o diretório de packages/gateway buildado.';
+if (!GATEWAY_DIST_READY) {
+  console.warn(`[contract-live] ${GATEWAY_SKIP_MESSAGE}`);
+}
+const describeLive = GATEWAY_DIST_READY ? describe : describe.skip;
 
 const GATEWAY_VERSION = '9.9.9-contract';
 const bearer = String.fromCharCode(0x63, 0x30).repeat(32); // 64 hex minúsculos ('c0' x32)
@@ -332,6 +351,7 @@ async function waitForReady(timeoutMs: number): Promise<void> {
 }
 
 beforeAll(async () => {
+  if (!GATEWAY_DIST_READY) return; // suíte pulada via describe.skip (B2).
   if (!existsSync(HEADLESS_PATH)) {
     throw new Error(
       `gateway real não buildado: ${HEADLESS_PATH} ausente — rode npm run build no repo principal ` +
@@ -417,6 +437,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (!GATEWAY_DIST_READY) return; // nada foi semeado/subido (B2).
   if (gatewayChild !== null && gatewayChild.exitCode === null) {
     const child = gatewayChild;
     const exited = new Promise<void>((resolvePromise) => {
@@ -459,7 +480,7 @@ async function expectApiError(promise: Promise<unknown>, code: string, status: n
 
 // --- 1. health/info ---------------------------------------------------------
 
-describe('health/info ao vivo', () => {
+describeLive('health/info ao vivo', () => {
   it('GET /health é público, sem auth, e bate com o schema Health', async () => {
     mark('getHealth');
     const health = await client.getHealth();
@@ -532,7 +553,7 @@ describe('health/info ao vivo', () => {
 
 // --- 2. sources + sync -------------------------------------------------------
 
-describe('sources + sync ao vivo', () => {
+describeLive('sources + sync ao vivo', () => {
   it('GET /sources lista as fontes semeadas com location redigido na fronteira LAN', async () => {
     mark('listSources');
     const sources = await client.listSources();
@@ -588,7 +609,7 @@ describe('sources + sync ao vivo', () => {
 
 // --- 3. catálogo: paginação, FTS, filtros ------------------------------------
 
-describe('catálogo paginado/FTS ao vivo', () => {
+describeLive('catálogo paginado/FTS ao vivo', () => {
   it('página default: total 7, projeção mobile sem headers/seriesMeta', async () => {
     mark('listCatalog');
     const page = await client.listCatalog();
@@ -654,7 +675,7 @@ describe('catálogo paginado/FTS ao vivo', () => {
 
 // --- 4. grupos ----------------------------------------------------------------
 
-describe('grupos ao vivo', () => {
+describeLive('grupos ao vivo', () => {
   it('GET /catalog/groups agrega com contagem e categoria', async () => {
     mark('listGroups');
     const groups = await client.listGroups();
@@ -685,7 +706,7 @@ describe('grupos ao vivo', () => {
 
 // --- 5. favorito ----------------------------------------------------------------
 
-describe('favorito ao vivo', () => {
+describeLive('favorito ao vivo', () => {
   it('POST /catalog/:id/favorite é idempotente e reflete em favoritesOnly', async () => {
     mark('setFavorite');
     const canalUm = itemId('Canal Um');
@@ -720,7 +741,7 @@ describe('favorito ao vivo', () => {
 
 // --- 6. histórico ------------------------------------------------------------------
 
-describe('histórico ao vivo (PUT + recentes via catálogo)', () => {
+describeLive('histórico ao vivo (PUT + recentes via catálogo)', () => {
   it('PUT /history/:id grava timestamp+posição e ecoa o contrato', async () => {
     mark('putHistory');
     const filmeA = itemId('Filme A');
@@ -780,7 +801,7 @@ describe('histórico ao vivo (PUT + recentes via catálogo)', () => {
 
 // --- 7. stream com headers ------------------------------------------------------------
 
-describe('stream ao vivo', () => {
+describeLive('stream ao vivo', () => {
   it('GET /stream/:id devolve URL + headers do item (Direct Play)', async () => {
     mark('getStream');
     const canalUm = itemId('Canal Um');
@@ -820,7 +841,7 @@ describe('stream ao vivo', () => {
 
 // --- 8. DomainState (camada de domínio) sobre o gateway real --------------------------
 
-describe('DomainState ao vivo', () => {
+describeLive('DomainState ao vivo', () => {
   it('favoritos: set/toggle/list com cache invalidando catálogo', async () => {
     const state = createDomainState(client);
     const canalDois = itemId('Canal Dois');
@@ -863,7 +884,7 @@ describe('DomainState ao vivo', () => {
 
 // --- 9. drift de contrato: cobertura total + schemas + regras de transporte ----------
 
-describe('drift de contrato', () => {
+describeLive('drift de contrato', () => {
   it('as 10 operações do snapshot foram exercitadas ao vivo', () => {
     const esperadas = CLIENT_ENDPOINTS.map((endpoint) => endpoint.operationId).sort();
     expect([...exercisedOperations].sort()).toEqual(esperadas);
