@@ -56,13 +56,23 @@ jobs:
       # android.cmakeVersion=3.31.6 está fixado em gradle.properties pelo
       # scripts/prepare-android.mjs (o CMake padrão do SDK, 3.22.1, falha em
       # caminhos profundos). O runner traz outro CMake; instala o 3.31.6 via
-      # sdkmanager se não vier pré-instalado. Licenças aceitas para o gradle
-      # baixar os componentes que faltarem.
+      # sdkmanager se não vier pré-instalado. sdkmanager não fica no PATH do
+      # runner — caminho completo em $ANDROID_HOME/cmdline-tools. Licenças
+      # aceitas para o gradle baixar os componentes que faltarem.
       - name: Ensure Android SDK CMake 3.31.6
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          if [ ! -d "$ANDROID_HOME/cmake/3.31.6" ]; then
-            sdkmanager "cmake;3.31.6"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -1)
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager não encontrado em $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          if [ ! -d "$SDK_ROOT/cmake/3.31.6" ]; then
+            "$SDKMANAGER" "cmake;3.31.6"
           fi
 
       # android/ é gitignored: o prebuild regenera a pasta nativa e reaplica
