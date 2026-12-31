@@ -24,6 +24,9 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "plugins": ["./plugins/withNetworkSecurityConfig"]
+    "plugins": [
+      "./plugins/withNetworkSecurityConfig",
+      "expo-secure-store"
+    ]
   }
 }

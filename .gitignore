@@ -42,3 +42,7 @@ yarn-error.*
 
 # agent tooling
 .claude/
+
+# smoke de pareamento (token em texto puro — fora do controle de versão)
+/token.txt
+/store.json
