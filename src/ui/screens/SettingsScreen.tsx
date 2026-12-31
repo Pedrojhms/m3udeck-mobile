@@ -1,12 +1,14 @@
 /**
- * Tela Configurações (M7-04): mostra o gateway pareado (versão, porta,
- * endereço, token mascarado, capacidades do /info) e o despareamento com
- * confirmação. Consome o PairedContext do shell.
+ * Tela Configurações (M7-04/M7-07): mostra o gateway pareado (versão,
+ * porta, endereço, token mascarado, capacidades do /info), a seção de
+ * sync manual com progresso do job e o despareamento com confirmação.
+ * Consome o PairedContext do shell.
  */
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { maskToken } from '../../pairing';
 import { usePaired } from '../paired-context';
 import { screenStyles } from './screen-styles';
+import { SyncSection } from './SyncSection';
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
@@ -56,6 +58,8 @@ export function SettingsScreen() {
         <Row label="Token" value={maskToken(credentials.token)} />
         <Row label="Capacidades" value={capabilities || 'nenhuma'} />
       </View>
+
+      <SyncSection />
 
       <Pressable
         accessibilityRole="button"

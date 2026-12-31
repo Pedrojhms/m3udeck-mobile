@@ -1,7 +1,9 @@
 /**
- * Testes do shell (M7-04): metadados das abas em PT-BR, telas placeholder
- * e a tela Configurações com o contexto pareado (versão, porta, endereço,
- * token mascarado, capacidades) e o despareamento com confirmação.
+ * Testes do shell (M7-04/M7-07): metadados das abas em PT-BR, tela
+ * placeholder do Catálogo, a tela Configurações com o contexto pareado
+ * (versão, porta, endereço, token mascarado, capacidades, seção de sync
+ * manual) e o despareamento com confirmação. As telas de Favoritos e
+ * Recentes ganharam listas reais no M7-07 (suítes próprias).
  */
 import { act, createElement, type ReactElement } from 'react';
 import { Alert, Text } from 'react-native';
@@ -12,8 +14,6 @@ import { PairedContext } from '../src/ui/paired-context';
 import type { PairedValue } from '../src/ui/pairing-gate';
 import { TABS } from '../src/ui/tabs-meta';
 import { CatalogScreen } from '../src/ui/screens/CatalogScreen';
-import { FavoritesScreen } from '../src/ui/screens/FavoritesScreen';
-import { RecentScreen } from '../src/ui/screens/RecentScreen';
 import { SettingsScreen } from '../src/ui/screens/SettingsScreen';
 
 const TOKEN = 'a'.repeat(64);
@@ -32,7 +32,9 @@ const INFO: Info = {
 
 function pairedValue(overrides: Partial<PairedValue> = {}): PairedValue {
   return {
-    client: {} as PairedValue['client'],
+    // SyncSection lê GET /sources via client; o shell de teste não tem
+    // gateway, então devolve lista vazia ("Nenhuma fonte cadastrada").
+    client: { listSources: async () => ({ items: [] }) } as unknown as PairedValue['client'],
     info: INFO,
     credentials: { baseUrl: 'http://127.0.0.1:8787/api/v1', token: TOKEN },
     domain: {} as PairedValue['domain'],
@@ -85,25 +87,19 @@ describe('telas placeholder', () => {
     expect(text).toContain('Catálogo');
     expect(text).toContain('M7-05');
   });
-
-  it('Favoritos informa a chegada da lista no M7-07', () => {
-    const tree = render(createElement(FavoritesScreen));
-    expect(allText(tree)).toContain('Favoritos');
-    expect(allText(tree)).toContain('M7-07');
-  });
-
-  it('Recentes informa a chegada do histórico no M7-07', () => {
-    const tree = render(createElement(RecentScreen));
-    expect(allText(tree)).toContain('Recentes');
-    expect(allText(tree)).toContain('M7-07');
-  });
 });
 
 describe('SettingsScreen', () => {
-  it('mostra versão, porta, endereço, token mascarado e capacidades', () => {
-    const tree = render(
-      createElement(PairedContext.Provider, { value: pairedValue() }, createElement(SettingsScreen)),
-    );
+  it('mostra versão, porta, endereço, token mascarado e capacidades', async () => {
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        createElement(PairedContext.Provider, { value: pairedValue() }, createElement(SettingsScreen)),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     const text = allText(tree);
     expect(text).toContain('Configurações');
     expect(text).toContain('Gateway pareado');
@@ -115,18 +111,27 @@ describe('SettingsScreen', () => {
     expect(text).toContain(maskToken(TOKEN));
     expect(text).not.toContain(TOKEN);
     expect(text).toContain('sincronização, favoritos, histórico, streaming');
+    // Seção de sync manual (M7-07): sem fontes cadastradas no mock.
+    expect(text).toContain('Sincronização manual');
+    expect(text).toContain('Nenhuma fonte cadastrada no gateway.');
   });
 
-  it('Desparear pede confirmação e só então chama unpair', () => {
+  it('Desparear pede confirmação e só então chama unpair', async () => {
     let unpaired = 0;
     const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-    const tree = render(
-      createElement(
-        PairedContext.Provider,
-        { value: pairedValue({ unpair: () => (unpaired += 1) }) },
-        createElement(SettingsScreen),
-      ),
-    );
+    let tree!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = TestRenderer.create(
+        createElement(
+          PairedContext.Provider,
+          { value: pairedValue({ unpair: () => (unpaired += 1) }) },
+          createElement(SettingsScreen),
+        ),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     act(() => {
       tree.root.findByProps({ testID: 'unpair-button' }).props.onPress();
     });

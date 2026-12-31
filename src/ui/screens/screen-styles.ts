@@ -65,4 +65,80 @@ export const screenStyles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
   },
+  // --- listas de domínio (M7-07) ------------------------------------------
+  list: {
+    gap: theme.spacing.md,
+  },
+  itemRow: {
+    alignItems: 'center',
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: theme.spacing.md,
+    justifyContent: 'space-between',
+    padding: theme.spacing.lg,
+  },
+  itemText: {
+    flex: 1,
+    gap: theme.spacing.xs,
+  },
+  itemTitle: {
+    color: theme.colors.text,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  itemMeta: {
+    color: theme.colors.muted,
+    fontSize: 13,
+  },
+  iconBtn: {
+    padding: theme.spacing.sm,
+  },
+  empty: {
+    color: theme.colors.muted,
+    fontSize: 15,
+    lineHeight: 22,
+    paddingVertical: theme.spacing.lg,
+  },
+  errorText: {
+    color: theme.colors.danger,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  successText: {
+    color: theme.colors.success,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  primaryBtn: {
+    alignItems: 'center',
+    backgroundColor: theme.colors.primary,
+    borderRadius: theme.radius.md,
+    justifyContent: 'center',
+    paddingVertical: theme.spacing.md,
+  },
+  primaryBtnText: {
+    color: theme.colors.primaryText,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  primaryBtnDisabled: {
+    backgroundColor: theme.colors.border,
+  },
+  primaryBtnDisabledText: {
+    color: theme.colors.muted,
+  },
+  progressTrack: {
+    backgroundColor: theme.colors.border,
+    borderRadius: theme.radius.sm,
+    height: 6,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    backgroundColor: theme.colors.primary,
+    borderRadius: theme.radius.sm,
+    height: 6,
+  },
 });
