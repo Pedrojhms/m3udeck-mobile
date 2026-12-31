@@ -1,11 +1,11 @@
 /**
- * Testes do shell (M7-04/M7-07): metadados das abas em PT-BR, tela
- * placeholder do Catálogo, a tela Configurações com o contexto pareado
- * (versão, porta, endereço, token mascarado, capacidades, seção de sync
- * manual) e o despareamento com confirmação. As telas de Favoritos e
- * Recentes ganharam listas reais no M7-07 (suítes próprias).
+ * Testes do shell (M7-04/M7-07): metadados das abas em PT-BR e a tela
+ * Configurações com o contexto pareado (versão, porta, endereço, token
+ * mascarado, capacidades, seção de sync manual) e o despareamento com
+ * confirmação. Catálogo (M7-05), Favoritos e Recentes (M7-07) têm
+ * telas reais com suítes próprias.
  */
-import { act, createElement, type ReactElement } from 'react';
+import { act, createElement } from 'react';
 import { Alert, Text } from 'react-native';
 import TestRenderer from 'react-test-renderer';
 import { maskToken } from '../src/pairing';
@@ -13,7 +13,6 @@ import type { Info } from '../src/api/types';
 import { PairedContext } from '../src/ui/paired-context';
 import type { PairedValue } from '../src/ui/pairing-gate';
 import { TABS } from '../src/ui/tabs-meta';
-import { CatalogScreen } from '../src/ui/screens/CatalogScreen';
 import { SettingsScreen } from '../src/ui/screens/SettingsScreen';
 
 const TOKEN = 'a'.repeat(64);
@@ -57,14 +56,6 @@ function flatten(node: unknown): string {
   return '';
 }
 
-function render(element: ReactElement) {
-  let tree!: TestRenderer.ReactTestRenderer;
-  act(() => {
-    tree = TestRenderer.create(element);
-  });
-  return tree;
-}
-
 beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });
@@ -77,15 +68,6 @@ describe('abas do shell', () => {
       ['recent', 'Recentes'],
       ['settings', 'Configurações'],
     ]);
-  });
-});
-
-describe('telas placeholder', () => {
-  it('Catálogo informa a chegada da lista no M7-05', () => {
-    const tree = render(createElement(CatalogScreen));
-    const text = allText(tree);
-    expect(text).toContain('Catálogo');
-    expect(text).toContain('M7-05');
   });
 });
 
