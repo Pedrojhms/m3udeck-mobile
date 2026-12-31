@@ -1,0 +1,1 @@
+export { RecentScreen as default } from '../../ui/screens/RecentScreen';
