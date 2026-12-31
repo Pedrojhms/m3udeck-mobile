@@ -39,6 +39,7 @@
     "lint": "eslint .",
     "test": "jest",
     "check:contract": "node scripts/check-contract.mjs",
+    "test:contract": "jest contract-live",
     "pair:smoke": "node scripts/pair-smoke.mjs",
     "android:prepare": "node scripts/prepare-android.mjs"
   },
