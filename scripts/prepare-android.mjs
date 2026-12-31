@@ -14,6 +14,7 @@ let txt = readFileSync(gp, "utf8");
 const lines = [
   "org.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m",
   "org.gradle.workers.max=2",
+  "android.cmakeVersion=3.31.6",
 ];
 for (const l of lines) if (!txt.includes(l)) txt += "\n" + l;
 writeFileSync(gp, txt, "utf8");

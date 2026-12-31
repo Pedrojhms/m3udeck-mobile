@@ -158,6 +158,21 @@ JAVA_HOME='C:/Users/jpedr/tools/jdk-21.0.13.1+2' ./gradlew assembleRelease --no-
 - Limites de RAM do Gradle já em `android/gradle.properties`
   (`-Xmx2048m`, `workers.max=2`); builds sempre com `--no-daemon` e sem
   Android Studio/emulador (RAM disputada com o LLM local).
+- **Windows — caminhos longos:** o ninja do CMake padrão do SDK (3.22.1) é
+  1.10.2 e falha com `Filename longer than 260 characters` em caminhos
+  profundos (o autolinked do `react-native-gesture-handler` estoura num
+  root como `F:\Dev\m3udeck-mobile`). O repo já fixa
+  `android.cmakeVersion=3.31.6` (ninja 1.12.1) no `gradle.properties` —
+  falta habilitar caminhos longos no Windows (PowerShell **como
+  administrador**, uma vez só):
+
+  ```powershell
+  New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+  ```
+
+  O ninja 1.12 exige o registro mesmo com o CMake novo (cada um isolado
+  ainda falha). Após mudar, apague `android/app/.cxx` e `android/app/build`
+  e rebilde.
 
 ## Notas de versão do MVP
 
