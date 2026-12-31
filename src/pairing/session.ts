@@ -195,19 +195,23 @@ export class PairingSession {
           // (Keystore lenta) termina antes do loop novo tocar o store, e o
           // loop novo nunca escreve depois de entregue.
           await withStoreLock(store, async (io) => {
+            // Loop já obsoleto/parado quando a seção começa (esperava na fila
+            // atrás de outra operação): não grava — o dono novo enfileira
+            // depois, tira o snapshot já limpo e grava de novo (B1-R7).
+            if (this.stopped || isStale()) return;
             // Snapshot do que já estava no store: o rollback devolve o valor
             // anterior em vez de apagar um pareamento válido (caminho do
             // restorePairing, onde a credencial veio do próprio store).
             const previous = await io.load().catch(() => null);
             await io.save(credentials);
-            // stop() pode chegar durante o save (no aparelho o Keystore é
-            // assíncrono): reverter para honrar "stop() trava em stopped" —
-            // credencial de sessão cancelada não fica órfã, e a anterior
-            // volta. A checagem roda dentro do lock: nenhum outro loop
-            // intercala entre o save e o rollback, e um loop obsoleto só
-            // rollbacka quando `this.stopped` ainda é seu (stop()+start()
-            // deixou o store com o dono novo, que re-grava na seção dele).
-            if (this.stopped) {
+            // stop() ou um loop novo podem chegar durante o save (no aparelho
+            // o Keystore é assíncrono): reverter para honrar "stop() trava em
+            // stopped" — credencial de sessão cancelada não fica órfã, e a
+            // anterior volta. A checagem roda dentro do lock: nenhum outro
+            // loop intercala entre o save e o rollback; o loop obsoleto
+            // rollbacka e o dono novo, que enfileira depois, tira o snapshot
+            // já restaurado e grava de novo (B1-R7).
+            if (this.stopped || isStale()) {
               if (previous) await io.save(previous).catch(() => undefined);
               else await io.clear().catch(() => undefined);
             }
