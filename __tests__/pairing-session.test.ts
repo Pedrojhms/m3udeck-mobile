@@ -381,13 +381,16 @@ describe('PairingSession — start()', () => {
     // B1-R4 (rodada 4): com store vazio, o rollback do loop obsoleto
     // (previous null → clearCredentials) corria DEPOIS do save do loop novo
     // e apagava um pareamento válido — UI em `paired`, store vazio, perda
-    // silenciosa no próximo restart. Rollback agora só dispara com
-    // `this.stopped`; o loop obsoleto não toca o store do novo dono.
+    // silenciosa no próximo restart. Cenário "loop obsoleto pós-paired":
+    // com o lock por store (rodada 7) a seção do loop novo enfileira atrás
+    // da do loop antigo — nenhum rollback atrasado toca o store depois do
+    // paired do dono novo.
     mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
     const base = memoryStore();
     const states: PairingState['kind'][] = [];
+    const ops: string[] = [];
     // Save controlável: o primeiro setItemAsync (loop antigo) segura até o
-    // teste disparar stop()+start() e o novo parear — simula Keystore lenta
+    // teste disparar stop()+start() e liberar — simula Keystore lenta
     // + gateway LAN rápido (StrictMode / foreground-background).
     let signalStarted: () => void = () => undefined;
     let releaseFirstSave: () => void = () => undefined;
@@ -399,8 +402,12 @@ describe('PairingSession — start()', () => {
     });
     let firstSave = false;
     const store: SecureStoreLike = {
-      getItemAsync: (key) => base.getItemAsync(key),
+      getItemAsync: async (key) => {
+        ops.push(`get:${key}`);
+        return base.getItemAsync(key);
+      },
       setItemAsync: async (key, value) => {
+        ops.push(`set:${key}`);
         if (!firstSave) {
           firstSave = true;
           signalStarted();
@@ -408,7 +415,10 @@ describe('PairingSession — start()', () => {
         }
         await base.setItemAsync(key, value);
       },
-      deleteItemAsync: (key) => base.deleteItemAsync(key),
+      deleteItemAsync: async (key) => {
+        ops.push(`del:${key}`);
+        await base.deleteItemAsync(key);
+      },
     };
     const session = connectPairing({
       input: `127.0.0.1:${mock.port}`,
@@ -421,10 +431,11 @@ describe('PairingSession — start()', () => {
     await started; // loop antigo está dentro do save
     session.stop();
     const second = session.start();
-    // Espera o loop novo completar handshake+save+paired ANTES de soltar o
-    // save antigo: é essa ordem que expunha o rollback apagando o store.
-    await waitUntil(() => session.currentState.kind === 'paired');
+    // Com o lock por store o loop novo enfileira atrás da seção do loop
+    // antigo: libera o save antigo — o antigo rollbacka (stopped) e o novo
+    // emenda snapshot+save+paired sem intercalamento.
     releaseFirstSave();
+    await waitUntil(() => session.currentState.kind === 'paired');
     const [firstResult, secondResult] = await Promise.all([first, second]);
     // O loop obsoleto não reporta handshake; o novo pareia.
     expect(firstResult.ok).toBe(false);
@@ -436,6 +447,10 @@ describe('PairingSession — start()', () => {
       baseUrl: `http://127.0.0.1:${mock.port}/api/v1`,
       token: TOKEN,
     });
+    // Loop obsoleto pós-paired: nenhum operação de store depois do último
+    // save do dono novo — o rollback atrasado não caiu por cima.
+    const lastSet = ops.lastIndexOf(`set:${SECURE_KEY_TOKEN}`);
+    expect(ops.slice(lastSet + 1)).toEqual([]);
     // Um hit por loop no servidor — nenhum loop extra martelando /health.
     const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
     expect(healthCalls).toHaveLength(2);
@@ -446,8 +461,8 @@ describe('PairingSession — start()', () => {
     // em voo com Keystore lenta → start() imediato. Sem serialização, o
     // rollback atrasado apagava o store DEPOIS do loop novo parear — UI em
     // `paired`, store vazio, perda silenciosa no próximo restart. O rollback
-    // agora é serializado (pendingRollback): o loop novo o aguarda antes do
-    // próprio snapshot/save.
+    // agora roda dentro do lock por store (rodada 7): o loop novo enfileira
+    // atrás da seção do loop antigo e só pareia depois que ele termina.
     mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
     const base = memoryStore();
     const states: PairingState['kind'][] = [];
@@ -513,6 +528,150 @@ describe('PairingSession — start()', () => {
       token: TOKEN,
     });
     // Um hit por loop no servidor — nenhum loop extra martelando /health.
+    const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
+    expect(healthCalls).toHaveLength(2);
+  });
+
+  it('stop()+start() duplo com rollback atrasado: o store do dono final sobrevive', async () => {
+    // B1-R6b (rodada 6): L1 dentro do save → stop() → start() (L2) →
+    // stop() durante a seção pendente de L2. Sem fila por store, o rollback
+    // de L1 sobrescrevia o slot de L2 e o loop novo (L3) pareava por cima —
+    // e o rollback antigo caía depois, apagando o store de L3. Com o lock,
+    // as seções rodam em fila e o store final é o do dono último.
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const base = memoryStore();
+    const ops: string[] = [];
+    let signalSave: () => void = () => undefined;
+    let releaseSave: () => void = () => undefined;
+    const saveStarted = new Promise<void>((resolve) => {
+      signalSave = resolve;
+    });
+    const saveReleased = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    let firstSet = false;
+    const store: SecureStoreLike = {
+      getItemAsync: async (key) => {
+        ops.push(`get:${key}`);
+        return base.getItemAsync(key);
+      },
+      setItemAsync: async (key, value) => {
+        ops.push(`set:${key}`);
+        if (!firstSet) {
+          firstSet = true;
+          signalSave();
+          await saveReleased;
+        }
+        await base.setItemAsync(key, value);
+      },
+      deleteItemAsync: async (key) => {
+        ops.push(`del:${key}`);
+        await base.deleteItemAsync(key);
+      },
+    };
+    const session = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+    });
+    const first = session.start();
+    await saveStarted; // L1 dentro do save (Keystore lenta)
+    session.stop(); // stop #1
+    const second = session.start(); // L2: seção enfileira atrás da de L1
+    await waitUntil(
+      () => mock.requests.filter((req) => req.url === '/api/v1/health').length >= 2,
+    ); // handshake de L2 rodou
+    session.stop(); // stop #2 durante a seção pendente de L2
+    releaseSave(); // L1 termina o save, vê stopped e rollbacka (clear)
+    const third = session.start(); // L3: dono final
+    const [, , thirdResult] = await Promise.all([first, second, third]);
+    expect(thirdResult.ok).toBe(true);
+    expect(session.currentState.kind).toBe('paired');
+    // Store final = credencial do dono último; nada apagou depois.
+    expect(await loadCredentials(base)).toEqual({
+      baseUrl: `http://127.0.0.1:${mock.port}/api/v1`,
+      token: TOKEN,
+    });
+    // Nenhuma operação de store depois do último save — nenhum rollback
+    // atrasado caiu por cima do paired do dono final.
+    const lastSet = ops.lastIndexOf(`set:${SECURE_KEY_TOKEN}`);
+    expect(ops.slice(lastSet + 1)).toEqual([]);
+    // Um hit por loop no servidor.
+    const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
+    expect(healthCalls).toHaveLength(3);
+  });
+
+  it('sessão nova no mesmo store espera o rollback atrasado da antiga', async () => {
+    // B1-R6a (rodada 6): pendingRollback era por instância — S2 (novo
+    // pareamento manual/QR no MESMO store) pareava sem esperar o rollback
+    // atrasado de S1 e o store ficava misto/vazio com a UI em paired. Com o
+    // lock por store, a seção de S2 enfileira atrás da de S1.
+    mock = await startMockGateway({ 'GET /health': OK_HEALTH, 'GET /info': OK_INFO });
+    const base = memoryStore();
+    const token2 = 'b'.repeat(64);
+    let signalDelete: () => void = () => undefined;
+    let releaseDelete: () => void = () => undefined;
+    const deleteStarted = new Promise<void>((resolve) => {
+      signalDelete = resolve;
+    });
+    const deleteReleased = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    let firstDelete = false;
+    let firstSet = false;
+    const holder: { session: PairingSession | null } = { session: null };
+    const store: SecureStoreLike = {
+      getItemAsync: (key) => base.getItemAsync(key),
+      setItemAsync: async (key, value) => {
+        await base.setItemAsync(key, value);
+        // stop() chega durante o save de S1 (Keystore assíncrona).
+        if (!firstSet) {
+          firstSet = true;
+          holder.session?.stop();
+        }
+      },
+      deleteItemAsync: async (key) => {
+        if (!firstDelete) {
+          firstDelete = true;
+          signalDelete();
+          await deleteReleased;
+        }
+        await base.deleteItemAsync(key);
+      },
+    };
+    const s1 = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: TOKEN,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+    });
+    holder.session = s1;
+    const first = s1.start();
+    await deleteStarted; // S1 em rollback atrasado (delete segurado)
+    const s2 = connectPairing({
+      input: `127.0.0.1:${mock.port}`,
+      token: token2,
+      fetchImpl: nodeFetchAdapter(),
+      store,
+    });
+    const second = s2.start();
+    // Sem lock por store, S2 pareava livre com o delete ainda segurado e o
+    // rollback de S1 caía depois, misturando o store. Com o lock, S2 fica
+    // bloqueado na seção até o delete ser liberado.
+    await waitUntil(() => s2.currentState.kind === 'paired', 300).catch(() => undefined);
+    expect(s2.currentState.kind).not.toBe('paired');
+    releaseDelete();
+    await waitUntil(() => s2.currentState.kind === 'paired');
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.ok).toBe(false);
+    expect(secondResult.ok).toBe(true);
+    // Store final = credencial de S2 (token novo), não o misto da antiga.
+    expect(await loadCredentials(base)).toEqual({
+      baseUrl: `http://127.0.0.1:${mock.port}/api/v1`,
+      token: token2,
+    });
+    // Um hit por loop no servidor.
     const healthCalls = mock.requests.filter((req) => req.url === '/api/v1/health');
     expect(healthCalls).toHaveLength(2);
   });

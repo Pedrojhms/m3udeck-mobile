@@ -20,7 +20,7 @@ import { ApiError, createApiClient, type FetchLike, type Info, type M3uDeckApiCl
 import { handshake } from './handshake';
 import type { HandshakeFailureReason, HandshakeResult } from './handshake';
 import { parsePairingInput } from './input';
-import { clearCredentials, loadCredentials, saveCredentials } from './storage';
+import { clearCredentials, loadCredentials, withStoreLock } from './storage';
 import type { GatewayCredentials, SecureStoreLike } from './storage';
 
 export interface BackoffConfig {
@@ -78,12 +78,6 @@ export class PairingSession {
    */
   private generation = 0;
   private stopWaiters = new Set<() => void>();
-  /**
-   * Rollback em voo (stop() durante o save): o loop novo o aguarda antes do
-   * próprio snapshot/save, para que um rollback atrasado não apague o
-   * pareamento novo (B1-R5 — start() durante o rollback).
-   */
-  private pendingRollback: Promise<void> | null = null;
   private readonly options: PairingSessionOptions;
   private readonly backoff: BackoffConfig;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -194,42 +188,30 @@ export class PairingSession {
         // Persiste ANTES de emitir `paired`: se o save falhar, a UI não
         // pode ter já mostrado "pareado".
         if (persist !== false && credentials && !this.stopped) {
-          // Aguarda um rollback pendente de loop anterior antes de tocar o
-          // store: senão o rollback atrasado (Keystore lenta) sobrescreve o
-          // pareamento novo depois de `paired` (B1-R5).
-          const pending = this.pendingRollback;
-          if (pending) {
-            await pending;
-            if (isStale()) {
-              stale = true;
-              break;
+          // Seção crítica atômica por store (lock em storage.ts): snapshot
+          // + save + decisão de rollback encadeiam na operação anterior do
+          // MESMO store — vale entre loops da mesma sessão e entre sessões
+          // diferentes no mesmo store (B1-R6a/B1-R6b). Um rollback atrasado
+          // (Keystore lenta) termina antes do loop novo tocar o store, e o
+          // loop novo nunca escreve depois de entregue.
+          await withStoreLock(store, async (io) => {
+            // Snapshot do que já estava no store: o rollback devolve o valor
+            // anterior em vez de apagar um pareamento válido (caminho do
+            // restorePairing, onde a credencial veio do próprio store).
+            const previous = await io.load().catch(() => null);
+            await io.save(credentials);
+            // stop() pode chegar durante o save (no aparelho o Keystore é
+            // assíncrono): reverter para honrar "stop() trava em stopped" —
+            // credencial de sessão cancelada não fica órfã, e a anterior
+            // volta. A checagem roda dentro do lock: nenhum outro loop
+            // intercala entre o save e o rollback, e um loop obsoleto só
+            // rollbacka quando `this.stopped` ainda é seu (stop()+start()
+            // deixou o store com o dono novo, que re-grava na seção dele).
+            if (this.stopped) {
+              if (previous) await io.save(previous).catch(() => undefined);
+              else await io.clear().catch(() => undefined);
             }
-          }
-          // Snapshot do que já estava no store: o rollback devolve o valor
-          // anterior em vez de apagar um pareamento válido (caminho do
-          // restorePairing, onde a credencial veio do próprio store).
-          const previous = await loadCredentials(store).catch(() => null);
-          if (isStale()) {
-            stale = true;
-            break;
-          }
-          await saveCredentials(credentials, store);
-          // stop() pode chegar durante o save (no aparelho o Keystore é
-          // assíncrono): reverter para honrar "stop() trava em stopped" —
-          // credencial de sessão cancelada não fica órfã, e a anterior volta.
-          // Só quando `this.stopped`: um loop obsoleto (stop()+start()) não
-          // toca o store — o loop novo é o dono e já pode ter gravado e
-          // emitido `paired`; rollback aqui apagaria o pareamento novo.
-          if (this.stopped) {
-            const rollback = previous
-              ? saveCredentials(previous, store).catch(() => undefined)
-              : clearCredentials(store).catch(() => undefined);
-            // Serializa o rollback: o loop novo o aguarda antes do próprio
-            // snapshot/save — um rollback atrasado não apaga o store do novo
-            // dono (B1-R5).
-            this.pendingRollback = rollback;
-            await rollback;
-          }
+          });
         }
         // Re-checa após o await: stop() durante o save não termina em paired.
         if (this.stopped || isStale()) {

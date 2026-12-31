@@ -24,8 +24,9 @@ export {
   saveCredentials,
   loadCredentials,
   clearCredentials,
+  withStoreLock,
 } from './storage';
-export type { GatewayCredentials, SecureStoreLike } from './storage';
+export type { GatewayCredentials, SecureStoreLike, StoreIO } from './storage';
 
 export {
   DEFAULT_BACKOFF,

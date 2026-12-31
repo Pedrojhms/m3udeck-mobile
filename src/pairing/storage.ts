@@ -8,6 +8,13 @@
  *
  * A superfície é injetável (`SecureStoreLike`) para os testes rodarem com
  * um store em memória sem mockar o módulo nativo.
+ *
+ * Lock por store: toda operação (save/load/clear) e toda seção crítica
+ * composta (snapshot+save+rollback da sessão) encadeia numa fila de
+ * promises por instância de store (WeakMap). Uma operação atrasada —
+ * rollback de loop/sessão antiga com Keystore lenta — termina antes de
+ * qualquer outra tocar o store, mesmo entre instâncias diferentes
+ * (B1-R6a) e entre loops da mesma sessão (B1-R6b).
  */
 import * as SecureStore from 'expo-secure-store';
 import { TOKEN_PATTERN } from './input';
@@ -47,16 +54,88 @@ function isValidCredentials(value: { baseUrl: string; token: string }): boolean 
   );
 }
 
-/** Grava as credenciais (valida antes: nada corrompido entra no store). */
-export async function saveCredentials(
-  credentials: GatewayCredentials,
-  store: SecureStoreLike = defaultStore,
-): Promise<void> {
+// ---------------------------------------------------------------------------
+// Lock por store: fila de promises por instância de SecureStoreLike.
+// ---------------------------------------------------------------------------
+
+const storeLocks = new WeakMap<SecureStoreLike, Promise<void>>();
+
+/**
+ * Encadeia `op` na fila do store. A falha da operação anterior não trava a
+ * fila (o próximo entra de qualquer forma — o store pode ficar
+ * parcialmente escrito, é o comportamento já registrado de save
+ * incompleto).
+ */
+function enqueue<T>(store: SecureStoreLike, op: () => Promise<T>): Promise<T> {
+  const previous = storeLocks.get(store) ?? Promise.resolve();
+  const result = previous.then(op, op);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  storeLocks.set(store, tail);
+  return result;
+}
+
+/** Operações cruas — só dentro do lock (nunca reencadeiam). */
+async function rawLoad(store: SecureStoreLike): Promise<GatewayCredentials | null> {
+  const [baseUrl, token] = await Promise.all([
+    store.getItemAsync(SECURE_KEY_BASE_URL),
+    store.getItemAsync(SECURE_KEY_TOKEN),
+  ]);
+  if (baseUrl === null || token === null) return null;
+  if (!isValidCredentials({ baseUrl, token })) {
+    await rawClear(store);
+    return null;
+  }
+  return { baseUrl, token };
+}
+
+async function rawSave(credentials: GatewayCredentials, store: SecureStoreLike): Promise<void> {
   if (!isValidCredentials(credentials)) {
     throw new Error('credenciais inválidas para persistir (baseUrl http(s) + token 64 hex)');
   }
   await store.setItemAsync(SECURE_KEY_BASE_URL, credentials.baseUrl);
   await store.setItemAsync(SECURE_KEY_TOKEN, credentials.token);
+}
+
+async function rawClear(store: SecureStoreLike): Promise<void> {
+  await Promise.all([
+    store.deleteItemAsync(SECURE_KEY_BASE_URL),
+    store.deleteItemAsync(SECURE_KEY_TOKEN),
+  ]);
+}
+
+/**
+ * Seção crítica atômica por store: `fn` roda inteira dentro do lock, com
+ * operações cruas (`io`) que não reencadeiam. A sessão de pareamento usa
+ * para snapshot+save+rollback num só bloco — nenhum outro save/load/clear
+ * (da mesma sessão ou de outra instância no mesmo store) intercala.
+ */
+export interface StoreIO {
+  load(): Promise<GatewayCredentials | null>;
+  save(credentials: GatewayCredentials): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export function withStoreLock<T>(
+  store: SecureStoreLike = defaultStore,
+  fn: (io: StoreIO) => Promise<T>,
+): Promise<T> {
+  const io: StoreIO = {
+    load: () => rawLoad(store),
+    save: (credentials) => rawSave(credentials, store),
+    clear: () => rawClear(store),
+  };
+  return enqueue(store, () => fn(io));
+}
+
+/** Grava as credenciais (valida antes: nada corrompido entra no store). */
+export async function saveCredentials(
+  credentials: GatewayCredentials,
+  store: SecureStoreLike = defaultStore,
+): Promise<void> {
+  await enqueue(store, () => rawSave(credentials, store));
 }
 
 /**
@@ -67,22 +146,10 @@ export async function saveCredentials(
 export async function loadCredentials(
   store: SecureStoreLike = defaultStore,
 ): Promise<GatewayCredentials | null> {
-  const [baseUrl, token] = await Promise.all([
-    store.getItemAsync(SECURE_KEY_BASE_URL),
-    store.getItemAsync(SECURE_KEY_TOKEN),
-  ]);
-  if (baseUrl === null || token === null) return null;
-  if (!isValidCredentials({ baseUrl, token })) {
-    await clearCredentials(store);
-    return null;
-  }
-  return { baseUrl, token };
+  return enqueue(store, () => rawLoad(store));
 }
 
 /** Apaga ambas as chaves (despareamento). */
 export async function clearCredentials(store: SecureStoreLike = defaultStore): Promise<void> {
-  await Promise.all([
-    store.deleteItemAsync(SECURE_KEY_BASE_URL),
-    store.deleteItemAsync(SECURE_KEY_TOKEN),
-  ]);
+  await enqueue(store, () => rawClear(store));
 }

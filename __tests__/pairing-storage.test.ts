@@ -9,6 +9,7 @@ import {
   clearCredentials,
   loadCredentials,
   saveCredentials,
+  withStoreLock,
   type SecureStoreLike,
 } from '../src/pairing';
 
@@ -106,5 +107,103 @@ describe('saveCredentials / loadCredentials', () => {
     await saveCredentials({ baseUrl: BASE_URL, token: TOKEN }, store);
     await clearCredentials(store);
     expect(store.dump()).toEqual({});
+  });
+});
+
+describe('lock por store (withStoreLock)', () => {
+  it('operações concorrentes no mesmo store serializam — um save inteiro não intercala no outro', async () => {
+    const ops: string[] = [];
+    const store: SecureStoreLike = {
+      getItemAsync: async (key) => {
+        ops.push(`get:${key}`);
+        return null;
+      },
+      setItemAsync: async (key, value) => {
+        ops.push(`set:${key}=${value}`);
+      },
+      deleteItemAsync: async (key) => {
+        ops.push(`del:${key}`);
+      },
+    };
+    await Promise.all([
+      saveCredentials({ baseUrl: 'http://a:1/api/v1', token: TOKEN }, store),
+      saveCredentials({ baseUrl: 'http://b:2/api/v1', token: 'c'.repeat(64) }, store),
+    ]);
+    // Cada save roda inteiro dentro do seu turno na fila: os 4 sets saem
+    // em blocos de 2, nunca intercalados.
+    expect(ops).toHaveLength(4);
+    expect(ops[0]).toBe(`set:${SECURE_KEY_BASE_URL}=http://a:1/api/v1`);
+    expect(ops[1]).toBe(`set:${SECURE_KEY_TOKEN}=${TOKEN}`);
+    expect(ops[2]).toBe(`set:${SECURE_KEY_BASE_URL}=http://b:2/api/v1`);
+    expect(ops[3]).toBe(`set:${SECURE_KEY_TOKEN}=${'c'.repeat(64)}`);
+  });
+
+  it('a seção crítica é atômica: save externo espera a seção inteira terminar', async () => {
+    let signalHeld: () => void = () => undefined;
+    let releaseHeld: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      signalHeld = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    let firstSet = false;
+    const ops: string[] = [];
+    const store: SecureStoreLike = {
+      getItemAsync: async (key) => {
+        ops.push(`get:${key}`);
+        return null;
+      },
+      setItemAsync: async (key, value) => {
+        ops.push(`set:${key}`);
+        if (!firstSet) {
+          firstSet = true;
+          signalHeld();
+          await released; // Keystore lenta dentro da seção crítica
+        }
+      },
+      deleteItemAsync: async (key) => {
+        ops.push(`del:${key}`);
+      },
+    };
+    const section = withStoreLock(store, async (io) => {
+      await io.load();
+      await io.save({ baseUrl: BASE_URL, token: TOKEN });
+    });
+    await held; // seção dentro do save, lock segurado
+    const external = saveCredentials({ baseUrl: 'http://b:2/api/v1', token: 'c'.repeat(64) }, store);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // O save externo não começou: só as operações da seção existem.
+    expect(ops).toEqual([
+      `get:${SECURE_KEY_BASE_URL}`,
+      `get:${SECURE_KEY_TOKEN}`,
+      `set:${SECURE_KEY_BASE_URL}`,
+    ]);
+    releaseHeld();
+    await Promise.all([section, external]);
+    // A seção terminou inteira antes do primeiro set externo.
+    expect(ops).toEqual([
+      `get:${SECURE_KEY_BASE_URL}`,
+      `get:${SECURE_KEY_TOKEN}`,
+      `set:${SECURE_KEY_BASE_URL}`,
+      `set:${SECURE_KEY_TOKEN}`,
+      `set:${SECURE_KEY_BASE_URL}`,
+      `set:${SECURE_KEY_TOKEN}`,
+    ]);
+  });
+
+  it('falha dentro da seção não trava a fila do store', async () => {
+    const store = memoryStore();
+    await expect(
+      withStoreLock(store, async () => {
+        throw new Error('boom');
+      }),
+    ).rejects.toThrow('boom');
+    // Operação seguinte no mesmo store roda normalmente.
+    await saveCredentials({ baseUrl: BASE_URL, token: TOKEN }, store);
+    expect(store.dump()).toEqual({
+      [SECURE_KEY_BASE_URL]: BASE_URL,
+      [SECURE_KEY_TOKEN]: TOKEN,
+    });
   });
 });
