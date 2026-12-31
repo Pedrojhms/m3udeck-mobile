@@ -27,6 +27,10 @@ export default function RootLayout() {
       <PairedContext.Provider value={gate.paired}>
         <Stack>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen
+            name="player"
+            options={{ headerShown: false, presentation: 'fullScreenModal' }}
+          />
         </Stack>
       </PairedContext.Provider>
     );

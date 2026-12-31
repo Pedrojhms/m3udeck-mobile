@@ -32,7 +32,12 @@ const CATEGORY_CHIPS: { value: MediaCategory | undefined; label: string; testId:
   { value: 'series', label: 'Séries', testId: 'category-chip-series' },
 ];
 
-export function CatalogScreen() {
+export interface CatalogScreenProps {
+  /** Abre o item no player (M7-08); a posição de retomada viaja no item. */
+  onOpenItem?: (item: MediaItem) => void;
+}
+
+export function CatalogScreen({ onOpenItem }: CatalogScreenProps = {}) {
   const { client, domain } = usePaired();
 
   // Busca: texto imediato no input, consulta só após o debounce.
@@ -92,10 +97,12 @@ export function CatalogScreen() {
   function renderRow({ item }: { item: MediaItem }) {
     const subtitle = `${item.groupTitle} · ${CATEGORY_LABELS[item.category]}`;
     return (
-      <View
+      <Pressable
         testID={`catalog-row-${item.id}`}
         style={styles.row}
+        accessibilityRole="button"
         accessibilityLabel={`${item.title}, ${subtitle}`}
+        onPress={() => onOpenItem?.(item)}
       >
         <View style={styles.rowText}>
           <Text style={styles.rowTitle} numberOfLines={1}>
@@ -122,7 +129,7 @@ export function CatalogScreen() {
             color={item.isFavorite ? '#f59e0b' : '#6b7280'}
           />
         </Pressable>
-      </View>
+      </Pressable>
     );
   }
 
