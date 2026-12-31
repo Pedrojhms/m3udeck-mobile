@@ -136,8 +136,11 @@ deve responder JSON público antes de qualquer pareamento.
 
 Requer JDK 17+ (testado com JDK 21 em `C:/Users/jpedr/tools/jdk-21.0.13.1+2`)
 e Android SDK (`android/local.properties` com `sdk.dir`). `android/` é
-gitignored — regenere com `npm run android:prepare` se precisar do
-prebuild limpo.
+gitignored — regenere com `npm run android:prepare` antes do primeiro build:
+o script roda o prebuild, reaplica os limites de RAM do gradle e aplica o
+patch do worklets (expo/expo#54332 — `WORKLETS_STABLE_API_TARGET` no alvo
+`expo-modules-worklets` do expo-modules-core, exigido pelo
+react-native-worklets ≥0.15 e ausente no 58.2.x do SDK 58).
 
 ```bash
 cd android
