@@ -1,0 +1,121 @@
+name: Android APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches the app.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(node -p "require('./app.json').expo.version")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::A tag $GITHUB_REF_NAME não corresponde à versão $version do app.json."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Gates (typecheck, lint, test, check:contract)
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run check:contract
+
+      # android.cmakeVersion=3.31.6 está fixado em gradle.properties pelo
+      # scripts/prepare-android.mjs (o CMake padrão do SDK, 3.22.1, falha em
+      # caminhos profundos). O runner traz outro CMake; instala o 3.31.6 via
+      # sdkmanager se não vier pré-instalado. Licenças aceitas para o gradle
+      # baixar os componentes que faltarem.
+      - name: Ensure Android SDK CMake 3.31.6
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          if [ ! -d "$ANDROID_HOME/cmake/3.31.6" ]; then
+            sdkmanager "cmake;3.31.6"
+          fi
+
+      # android/ é gitignored: o prebuild regenera a pasta nativa e reaplica
+      # os limites de RAM do gradle + o patch do worklets (expo/expo#54332).
+      - name: Prepare android/ (prebuild + patches)
+        run: npm run android:prepare
+
+      # O build.gradle gerado pelo Expo mantém signingConfig signingConfigs.debug
+      # no variant release — assinatura debug temporária do MVP v0.1.0 (ver
+      # README, seção "Build do APK").
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Rename APK + generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          version=$(node -p "require('./app.json').expo.version")
+          cp android/app/build/outputs/apk/release/app-release.apk "M3UDeck-Mobile-$version.apk"
+          sha256sum "M3UDeck-Mobile-$version.apk" > SHA256SUMS.txt
+          cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: M3UDeck-Mobile-apk
+          path: |
+            M3UDeck-Mobile-*.apk
+            SHA256SUMS.txt
+
+      # Mesma estratégia do Desktop (iptv-windows-player/.github/workflows/release.yml):
+      # um rascunho único por tag — sem ele, o gh release upload duplicaria a
+      # Release a cada re-execução.
+      - name: Ensure a single draft Release for the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          if grep -qx false <<< "$drafts"; then
+            echo "::error::A Release $TAG já está publicada. Crie uma nova versão em vez de mover a tag."
+            exit 1
+          fi
+          if [ -z "$drafts" ]; then
+            gh release create "$TAG" --draft --verify-tag --title "${TAG#v}" --notes ""
+          fi
+
+      - name: Attach APK + SHA256SUMS.txt to the Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" M3UDeck-Mobile-*.apk SHA256SUMS.txt --clobber

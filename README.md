@@ -18,7 +18,7 @@ App Android (Expo / React Native) do M3UDeck — cliente LAN do Gateway/BFF
 ```bash
 npm start            # Expo dev server
 npm run android      # expo start --android
-npm run android:dev  # build de dev + instala em device/emulador (expo run:android)
+npm run android:dev  # build de dev + instala em device/emulador (expo run:android) — não rodar no Windows local (ver "Build do APK")
 npm run typecheck    # tsc --noEmit
 npm run lint         # eslint .
 npm test             # jest (jest-expo)
@@ -87,7 +87,7 @@ Exits: 0 pareado (ou `--expect` satisfeito), 2 token inválido, 3 inacessível,
 
 ### No celular (M3UDeck Mobile)
 
-1. Instale o APK (ver “Build de release” abaixo) e abra o app.
+1. Instale o APK (ver “Build do APK” abaixo) e abra o app.
 2. Na tela de conexão, há dois caminhos:
    - **Manual:** cole a URL do Desktop (ou digite `host:porta`, ex.
      `192.168.0.10:8787`) no campo de endereço e cole o token de 64 hex
@@ -132,47 +132,49 @@ da regra não casa: mude a rede para particular ou repita a regra com
 Teste rápido de rede (no celular, navegador): `http://IP:8787/api/v1/health`
 deve responder JSON público antes de qualquer pareamento.
 
-## Build de release (APK)
+## Build do APK
 
-Requer JDK 17+ (testado com JDK 21 em `C:/Users/jpedr/tools/jdk-21.0.13.1+2`)
-e Android SDK (`android/local.properties` com `sdk.dir`). `android/` é
-gitignored — regenere com `npm run android:prepare` antes do primeiro build:
-o script roda o prebuild, reaplica os limites de RAM do gradle e aplica o
-patch do worklets (expo/expo#54332 — `WORKLETS_STABLE_API_TARGET` no alvo
-`expo-modules-worklets` do expo-modules-core, exigido pelo
-react-native-worklets ≥0.15 e ausente no 58.2.x do SDK 58).
+O APK de release é construído **no GitHub Actions**, não na máquina local: o
+workflow [`.github/workflows/android-apk.yml`](.github/workflows/android-apk.yml)
+roda em `ubuntu-latest` a cada push na `main`, em tags `v*` e via
+`workflow_dispatch`, e produz `M3UDeck-Mobile-<versão>.apk` +
+`SHA256SUMS.txt`.
 
-```bash
-cd android
-JAVA_HOME='C:/Users/jpedr/tools/jdk-21.0.13.1+2' ./gradlew assembleRelease --no-daemon
-# saída: android/app/build/outputs/apk/release/app-release.apk
-```
+**Regra operacional (vale para todos os agentes no repo):** nunca rodar
+`gradlew` / `expo run:android` localmente no Windows — o gradle/NDK esmaga a
+máquina quando o LLM local está ativo (detalhes em [`.hermes.md`](.hermes.md)).
+Os gates locais no Windows são apenas `npm run typecheck`, `npm run lint`,
+`npm test` e `npm run check:contract`.
 
-- Assinado com o **debug keystore** (`android/app/debug.keystore`) — é um
-  release de desenvolvimento: instala em qualquer aparelho sem loja. Para
-  produção, gere keystore próprio e ajuste `signingConfigs` em
-  `android/app/build.gradle`.
-- R8 minify ligado; APK fat com as 4 ABIs (`armeabi-v7a`, `arm64-v8a`,
-  `x86`, `x86_64`). `minSdkVersion 24` (Android 7.0+) — instala em
-  Android 9+ sem ressalva.
-- Limites de RAM do Gradle já em `android/gradle.properties`
-  (`-Xmx2048m`, `workers.max=2`); builds sempre com `--no-daemon` e sem
-  Android Studio/emulador (RAM disputada com o LLM local).
-- **Windows — caminhos longos:** o ninja do CMake padrão do SDK (3.22.1) é
-  1.10.2 e falha com `Filename longer than 260 characters` em caminhos
-  profundos (o autolinked do `react-native-gesture-handler` estoura num
-  root como `F:\Dev\m3udeck-mobile`). O repo já fixa
-  `android.cmakeVersion=3.31.6` (ninja 1.12.1) no `gradle.properties` —
-  falta habilitar caminhos longos no Windows (PowerShell **como
-  administrador**, uma vez só):
+### Baixar o APK
 
-  ```powershell
-  New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+- **Pushes na `main`:** artefato `M3UDeck-Mobile-apk` na aba **Actions** do
+  run do workflow.
+- **Tags `v*`:** a GitHub Release em rascunho recebe o `.apk` e o
+  `SHA256SUMS.txt`. Para baixar:
+
+  ```bash
+  gh release download v0.1.0 --repo Pedrojhms/m3udeck-mobile
   ```
 
-  O ninja 1.12 exige o registro mesmo com o CMake novo (cada um isolado
-  ainda falha). Após mudar, apague `android/app/.cxx` e `android/app/build`
-  e rebilde.
+  ou pela aba **Releases** do repo (o rascunho é publicado manualmente).
+
+### Detalhes do build (CI)
+
+- `android/` é gitignored — o workflow regenera com `npm run android:prepare`
+  (prebuild + limites de RAM do gradle + patch do worklets, expo/expo#54332).
+- Assinado com o **debug keystore** do Expo (`signingConfigs.debug`, mantido
+  pelo `build.gradle` gerado pelo prebuild) — é um release de desenvolvimento
+  do MVP v0.1.0: instala em qualquer aparelho sem loja. Para produção, gere
+  keystore próprio e ajuste `signingConfigs` em `android/app/build.gradle`.
+- R8 minify ligado; APK fat com as 4 ABIs (`armeabi-v7a`, `arm64-v8a`,
+  `x86`, `x86_64`). `minSdkVersion 24` (Android 7.0+).
+- `android.cmakeVersion=3.31.6` no `gradle.properties` (ninja 1.12.1 — o CMake
+  padrão do SDK, 3.22.1, falha com caminhos profundos); o workflow instala
+  esse CMake via `sdkmanager` quando não vem pré-instalado no runner.
+- No Windows local, caminhos longos também precisavam de
+  `LongPathsEnabled=1` no registro para builds nativos — irrelevante no CI
+  (ubuntu sem limite de caminho), mas vale se um dia buildar localmente.
 
 ## Notas de versão do MVP
 
